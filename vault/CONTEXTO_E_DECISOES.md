@@ -6,8 +6,8 @@ Este documento consolida o histórico de decisões técnicas, premissas de proje
 
 ## 1. Origem e Propósito do Projeto
 * **Problema Central:** Obras institucionais (como de igrejas e reformas comerciais) sofrem com perda de histórico de cotações, orçamentos dispersos em mensagens de WhatsApp, anotações em papel e descontrole entre o que foi planejado e o que realmente foi pago em notas fiscais e parcelas de cartão.
-* **Origem:** O pré-projeto nasceu documentado em `prontuario-app-materiais-construcao.md` no repositório de obras da igreja (`Obras_2026`), sendo posteriormente promovido a um repositório dedicado de software (`G:\Meu Drive\01 Projetos\sistema_de_obras`).
-* **Decisão de Separação:** A pasta `Obras_2026` permanece como o repositório documental exclusivo da execução física do canteiro (plantas, RDO, medições locais), enquanto `sistema_de_obras` concentra a engenharia de software do produto digital.
+* **Origem:** O pré-projeto nasceu documentado em [`prontuario-app-materiais-construcao.md`](../docs/prontuario-app-materiais-construcao.md) no repositório de obras da igreja (`Obras_2026`), sendo posteriormente promovido a um repositório dedicado de software (`G:\Meu Drive\01 Projetos\sistema_de_obras`).
+* **Decisão de Separação (atualizada em D08):** Inicialmente mantida em `H:\Meu Drive\01. ICENV\Obras_2026`, a pasta documental da igreja foi incorporada em 16/11/2026 como cliente piloto em `clientes/icenv_2026/` (ignorada no `.gitignore`), consolidando software e projetos no mesmo workspace pessoal.
 
 ---
 
@@ -43,6 +43,11 @@ Este documento consolida o histórico de decisões técnicas, premissas de proje
 * **Acesso Remoto Sob Demanda:** O sistema é de uso pessoal/interno. Caso seja necessário acessar o backend remotamente fora da rede Wi-Fi residencial, utiliza-se a VPN **Tailscale** já ativa no ecossistema (`100.x.y.z`).
 * **Desafio Técnico — Terminação HTTPS para Upgrade do App:** Navegadores móveis exigem estritamente conexão **HTTPS** para registrar Service Workers, permitir instalação na tela inicial e realizar **atualizações transparentes de versão (upgrades de bundle)**. Mesmo na rede interna/Tailscale, o Home Lab precisará de terminação SSL válida (ex.: via `tailscale cert`, Caddy local ou Cloudflare Tunnel) para viabilizar o ciclo de vida do PWA.
 
+### D08 — Consolidação Multi-Cliente em `clientes/` (Migração ICENV 2026)
+* **Decisão (16/11/2026):** Incorporar os projetos físicos de obras dentro do workspace pessoal `G:\Meu Drive\01 Projetos\sistema_de_obras\clientes\<cliente>\`, começando pela ICENV em `clientes/icenv_2026/`.
+* **Isolamento Git vs Google Drive:** O diretório `clientes/` foi adicionado ao `.gitignore` para evitar versionamento de arquivos binários pesados (`75,8 MB` de DWGs, DXFs, PDFs, PNGs, JPGs e `.blend`) no histórico do Git, mantendo a sincronização na nuvem via Google Drive e a operação integrada em um único workspace de IDE/IA.
+* **Registro da Sessão:** Detalhes técnicos da conversão para Banheiro Feminino (Opção 2), reparo do Blender/Bonsai e sincronização CAD/3D registrados em [`HANDOFF_MIGRACAO_ICENV_2026-11-16.md`](./HANDOFF_MIGRACAO_ICENV_2026-11-16.md).
+
 ---
 
 ## 3. Marcos e Cronograma de Alinhamento
@@ -50,3 +55,4 @@ Este documento consolida o histórico de decisões técnicas, premissas de proje
 * **30/09/2026:** Migração formal para o repositório de produto `sistema_de_obras`.
 * **10/10/2026:** Decisão arquitetural de migração da infraestrutura: saída da workstation local para o **Home Lab (Notebook Dell)**, preservando a VPS Oracle-SGM; alinhamento de operação mobile offline com Tailscale e requisito de HTTPS para upgrades do PWA.
 * **13/10/2026:** Início oficial da obra piloto ICENV 2026 (Prazo: 5 semanas).
+* **16/11/2026:** Consolidação do projeto **Banheiro Feminino (Opção 2)** (Elétrico R00 com PDF A3 1:25, Modelo 3D Blender + Bonsai reparado, Simulador Web 3D atualizado) e migração completa de `H:\Meu Drive\01. ICENV\Obras_2026` para `clientes/icenv_2026/`.

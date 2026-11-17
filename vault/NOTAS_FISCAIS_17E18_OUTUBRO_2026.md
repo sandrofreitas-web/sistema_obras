@@ -2,11 +2,11 @@
 
 **Projeto:** 1ª Fase: Banheiro Casa Pastoral — Obra ICENV 2026 (`proj-icenv-pastoral`)  
 **Data de Processamento:** 19/10/2026  
-**Repositório Documental:** `H:\Meu Drive\01. ICENV\Obras_2026\01_Projetos_e_Especificacoes\03. Rep_NFs`  
+**Repositório Documental:** [`data/`](../data/) (`G:\Meu Drive\01 Projetos\sistema_de_obras\data`)  
 **Arquivos Processados:**
-1. `Sodimac_18Out.pdf` (Construdecor S/A - Sodimac Dicico Marginal Tietê)
-2. `Telha Norte_17out.pdf` (Saint-Gobain - Telhanorte Marginal Tietê - NFC-e 53813)
-3. `Telha Norte_17Out_2.pdf` (Saint-Gobain - Pedidos de Entrega 005576 e 005578)
+1. [`Sodimac_18Out.pdf`](../data/Sodimac_18Out.pdf) (Construdecor S/A - Sodimac Dicico Marginal Tietê)
+2. [`Telha Norte_17out.pdf`](../data/Telha%20Norte_17out.pdf) (Saint-Gobain - Telhanorte Marginal Tietê - NFC-e 53813)
+3. [`Telha Norte_17Out_2.pdf`](../data/Telha%20Norte_17Out_2.pdf) (Saint-Gobain - Pedidos de Entrega 005576 e 005578)
 
 ---
 

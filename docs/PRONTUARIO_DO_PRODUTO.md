@@ -97,7 +97,7 @@ Taxonomia padronizada compatível com a `Lista_Mestra_de_Materiais.md`:
 ## 6. Módulo 3 — Detalhamento Executivo do Projeto por Grupos e Categorias
 
 ### 6.1 Parametrização para a Obra ICENV 2026 (Execução Sequencial em 2 Fases)
-* **Pasta Oficial de Dados da Obra Piloto:** `H:\Meu Drive\01. ICENV\Obras_2026`
+* **Pasta Oficial de Dados da Obra Piloto:** `G:\Meu Drive\01 Projetos\sistema_de_obras\clientes\icenv_2026`
 * **Fase 1 (Projeto Inicial em Execução — Início: 13/10/2026):**
   * **Projeto:** `1ª Fase: Banheiro Casa Pastoral — Obra ICENV 2026` (`proj-icenv-pastoral`)
   * **Ambiente:** `Banheiro Casa Pastoral` (3,3 m² piso | 23 m² paredes revestidas | 7,4 m perímetro)

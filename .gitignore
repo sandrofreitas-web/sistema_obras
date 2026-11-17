@@ -39,3 +39,6 @@ imported_studio/
 temp_studio_import/
 *.zip
 
+# Client project files (CAD/BIM/Media synced via Google Drive, outside Git)
+clientes/
+

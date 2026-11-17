@@ -37,7 +37,7 @@ O sistema opera com o caso real da **Igreja Cristã Evangélica Nova Vida**, est
   * `2ª Fase: Banheiro Masculino Igreja — Obra ICENV 2026`
   * Mão de Obra Wagner: R$ 15.500,00 | Materiais: R$ 12.825,00 (Área: 10 m² piso / 37 m² paredes).
   * Prazo: 3 semanas (03/11 a 24/11/2026).
-* **Pasta Oficial de Dados:** `H:\Meu Drive\01. ICENV\Obras_2026`
+* **Pasta Oficial de Dados (Cliente Piloto):** `G:\Meu Drive\01 Projetos\sistema_de_obras\clientes\icenv_2026` *(migrada de `H:\Meu Drive\01. ICENV\Obras_2026` em 16/11/2026)*
 * **Orçamento Teto Consolidado:** **R$ 53.825,00** (Mão de Obra: R$ 32.500,00 | Materiais: R$ 21.325,00).
 
 ---
@@ -103,6 +103,7 @@ docker exec obras_db pg_dump -U obras_user -d obras_db --clean --if-exists > /sr
 | [`📁 vault/`](./vault/) | Base de conhecimento (Vault) com histórico de decisões, benchmarking 2024 e premissas. |
 | [`📁 data/`](./data/) | Seeds e esquemas iniciais de dados (lojas homologadas, taxonomia de materiais). |
 | [`📁 src/`](./src/) | Código-fonte da aplicação (PWA / Frontend / Backend). |
+| `📁 clientes/` | Projetos de clientes (CAD, BIM, memoriais, fotos e orçamentos; ignorado no `.gitignore` e sincronizado via Google Drive). |
 
 ---
 

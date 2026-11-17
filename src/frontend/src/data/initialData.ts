@@ -282,7 +282,7 @@ export const INITIAL_LOJAS: Loja[] = [
 
 /**
  * 28 Materiais Homologados da Lista Mestra do Projeto Piloto ICENV 2026
- * Fonte: H:\Meu Drive\01. ICENV\Obras_2026\03_Suprimentos_e_Cotacoes\Lista_Mestra_de_Materiais.md
+ * Fonte: Catálogo inicial homologado da Obra ICENV 2026 (consolidado a partir da Lista_Mestra_de_Materiais.md histórica)
  */
 export const INITIAL_MATERIALS: Material[] = [
   {
@@ -1807,14 +1807,14 @@ export const INITIAL_MATERIALS: Material[] = [
 
 /**
  * Projeto Piloto Oficial: Obra ICENV 2026
- * Pasta Documental: H:\Meu Drive\01. ICENV\Obras_2026
+ * Pasta Documental: G:\Meu Drive\01 Projetos\sistema_de_obras\clientes\icenv_2026
  */
 export const INITIAL_PROJECT_PASTORAL: Projeto = {
   id: 'proj-icenv-pastoral',
   nome: '1ª Fase: Banheiro Casa Pastoral — Obra ICENV 2026',
   descricao: 'Reforma completa do Banheiro da Casa Pastoral (3,3m² piso / 23m² paredes), demolição de beiral externo no quintal, regularização de janelas de dormitórios e fechamento de parede em alvenaria. Mão de obra contratada Wagner R$ 17.000,00 e Materiais R$ 8.500,00.',
   cliente: 'Igreja Cristã Evangélica Nova Vida (ICENV)',
-  pastaDocumentos: 'H:\\Meu Drive\\01. ICENV\\Obras_2026',
+  pastaDocumentos: 'G:\\Meu Drive\\01 Projetos\\sistema_de_obras\\clientes\\icenv_2026',
   orcamentoMaoObra: 17000.00,
   orcamentoMateriais: 22000.00,
   areaTotalM2: 3.3,
@@ -4083,7 +4083,7 @@ export const INITIAL_PROJECT_MASCULINO: Projeto = {
   nome: '2ª Fase: Banheiro Masculino Igreja — Obra ICENV 2026',
   descricao: 'Reforma completa do Bloco Sanitário Coletivo Masculino da Igreja (~10m² piso / 37m² paredes), revisão completa hidráulica/elétrica, montagem de divisórias de granito nos boxes, 2 bacias, 2 mictórios e forro de gesso. Mão de obra contratada Wagner R$ 15.500,00 e Materiais R$ 12.825,00.',
   cliente: 'Igreja Cristã Evangélica Nova Vida (ICENV)',
-  pastaDocumentos: 'H:\\Meu Drive\\01. ICENV\\Obras_2026',
+  pastaDocumentos: 'G:\\Meu Drive\\01 Projetos\\sistema_de_obras\\clientes\\icenv_2026',
   orcamentoMaoObra: 15500.00,
   orcamentoMateriais: 12825.00,
   areaTotalM2: 10.0,

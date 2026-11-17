@@ -56,5 +56,5 @@ Este documento registra a análise técnica e financeira da última obra realiza
 ## 5. Diretrizes para o App de Gestão de Materiais e Obras
 
 1. **Base Pré-cadastrada:** O aplicativo deve vir de fábrica com as 7 lojas acima cadastradas no módulo de Fornecedores.
-2. **Cotação de Referência:** Os itens semelhantes da [Lista_Mestra_de_Materiais.md](../03_Suprimentos_e_Cotacoes/Lista_Mestra_de_Materiais.md) devem comparar o valor orçado atual com o histórico de preços pago em 2024.
+2. **Cotação de Referência:** Os itens semelhantes do catálogo ([initialData.ts](../src/frontend/src/data/initialData.ts) e [seed_taxonomia.json](../data/seed_taxonomia.json)) devem comparar o valor orçado atual com o histórico de preços pago em 2024.
 3. **Módulo de Mão de Obra:** Garantir o acompanhamento dos serviços da equipe de mão de obra através de boletins de medição atrelados às etapas do cronograma de 13/10/2026 a 15/11/2026.

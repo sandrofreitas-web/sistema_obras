@@ -10,7 +10,7 @@ Este documento registra os parâmetros da obra real utilizada como piloto para t
 * **Objeto:** Reforma Completa do Banheiro da Casa Pastoral + Bloco de Banheiros/Vestiário Masculino da Igreja.
 * **Data Oficial de Início:** **13/10/2026**
 * **Prazo Estimado:** 5 semanas (Término previsto: 17/11/2026)
-* **Pasta de Documentos & Dados da Obra:** `H:\Meu Drive\01. ICENV\Obras_2026`
+* **Pasta de Documentos & Dados da Obra:** `G:\Meu Drive\01 Projetos\sistema_de_obras\clientes\icenv_2026`
 * **Orçamento Teto Consolidado:** **R$ 53.825,00**
   * Mão de Obra Contratada: R$ 32.500,00 (60,4%)
   * Materiais Estimados: R$ 21.325,00 (39,6%)
