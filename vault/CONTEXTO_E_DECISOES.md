@@ -48,6 +48,23 @@ Este documento consolida o histórico de decisões técnicas, premissas de proje
 * **Isolamento Git vs Google Drive:** O diretório `clientes/` foi adicionado ao `.gitignore` para evitar versionamento de arquivos binários pesados (`75,8 MB` de DWGs, DXFs, PDFs, PNGs, JPGs e `.blend`) no histórico do Git, mantendo a sincronização na nuvem via Google Drive e a operação integrada em um único workspace de IDE/IA.
 * **Registro da Sessão:** Detalhes técnicos da conversão para Banheiro Feminino (Opção 2), reparo do Blender/Bonsai e sincronização CAD/3D registrados em [`HANDOFF_MIGRACAO_ICENV_2026-11-16.md`](./HANDOFF_MIGRACAO_ICENV_2026-11-16.md).
 
+### D09 — Arquitetura Multi-Nível (`Cliente → Projeto → Obras`), Isolamento por Obra e Docker Dev NTFS
+* **Decisão (23–27/11/2026):** Estruturar o portfólio em 3 níveis relacionais (`cliente → projeto_macro → projeto`), estratificar a navegação em **Portfólio Global**, **Área da Obra** (isolada por `projetoId`) e **Áreas Comuns**, e conectar `ClientsScreen`, `CockpitScreen`, `ObraControlesScreen`, `NewProjectModal` e `BlueprintsScreen` diretamente aos endpoints PostgreSQL via `apiService.ts`, removendo fallbacks hardcoded de obras piloto (`ExecutiveDashboardScreen.tsx`, `MobileCanteiroScreen.tsx`, `BlueprintsScreen.tsx`).
+* **Ambiente Docker Dev:** Como o Docker Desktop WSL2 não monta bind-mounts de `G:\Meu Drive\`, o desenvolvimento com hot-reload roda no espelho NTFS `C:\Docker\projects\sistema_de_obras` (`docker-compose.dev.yml`, portas `3080`/`8080`/`5435`), sincronizado com o Drive canônico pelo script `dev-sync.ps1` e mantendo a produção do Home Lab (`192.168.15.176`) intacta. Detalhes registrados em [`HANDOFF_ARQUITETURA_DEV_2026-11-23.md`](./HANDOFF_ARQUITETURA_DEV_2026-11-23.md).
+
+### D10 — Condições de Pagamento Dinâmicas e Preservação de Parcelas em Crédito
+* **Decisão (28/11/2026):** Suportar nativamente condições *À vista*, *Parcelado em N vezes* e *Crédito em Loja* (`credito_loja`) na ingestão e edição de compras (`PaymentConditionControl.tsx`, `paymentSchedule.ts`, `PATCH /api/v2/compras/{compra_id}/pagamento`).
+* **Regra Financeira de Devolução:** Em devoluções com geração de crédito no fornecedor, **as parcelas originais (`parcela_pagamento`) da compra de origem permanecem intactas**, pois a obrigação no cartão/boleto continua existindo e o crédito retornado é tratado como forma de pagamento para novos itens.
+
+### D11 — Repositório Único de NFs por Cliente, Deduplicação SHA-256 & Split Multi-Fases
+* **Decisão (28/11/2026):** Notas fiscais que atendem múltiplas frentes da mesma igreja/cliente passam a ingressar em nível de cliente (`compra.cliente_id`) via **Repositório Único de NFs** (`NfRepositoryScreen.tsx`, `POST /api/v2/clientes/{id}/repositorio-nfs/scan` com deduplicação por `arquivo_hash_sha256` em `04. Rep_NFs`), sendo rateadas entre obras pela tabela `nf_alocacao_fase` e modal `NfSplitModal.tsx` (`nf_split_service.py`) sob os critérios `unico`, `percentual`, `valor_manual` ou `por_item`.
+* **Visibilidade por Item (`NfItensExpandPanel.tsx`):** Todas as visões de compras (`ExecutiveDashboardScreen.tsx`, `ExecutionScreen.tsx` e `NfRepositoryScreen.tsx`) permitem expandir os itens da NF para inspecionar fase alocada, status individual (`ativo`, `devolvido_parcial`, `devolvido`) e acionar devolução/troca diretamente.
+
+### D12 — Devolução Parcial por Item, Frete Realizado e Exclusão da Composição WBS
+* **Decisão (28/11/2026):** Permitir devolução integral ou parcial por item (`ItemCompra` → `ItemDevolucao` via `DevolucaoCreditoModal.tsx` e `devolucao_service.py`), gerando saldo em `credito_fornecedor` proporcional ao preço do item (abatível em futuras compras via `credito_aplicacao`).
+* **Frete Não Reembolsável:** Na devolução parcial, o `valor_frete` da compra original **é mantido integralmente no custo realizado**, por já ter sido prestado e cobrado na entrega.
+* **Saneamento da WBS (`budgetComposition.ts`):** Itens de orçamento (`item_projeto`) marcados como `status_item = 'devolvido'` ou `'substituido'` deixam de entrar na soma de composição e têm preço/subtotal zerado na WBS, mantendo vínculo auditável via `substitui_item_id` e `motivo_devolucao`.
+
 ---
 
 ## 3. Marcos e Cronograma de Alinhamento
@@ -56,3 +73,6 @@ Este documento consolida o histórico de decisões técnicas, premissas de proje
 * **10/10/2026:** Decisão arquitetural de migração da infraestrutura: saída da workstation local para o **Home Lab (Notebook Dell)**, preservando a VPS Oracle-SGM; alinhamento de operação mobile offline com Tailscale e requisito de HTTPS para upgrades do PWA.
 * **13/10/2026:** Início oficial da obra piloto ICENV 2026 (Prazo: 5 semanas).
 * **16/11/2026:** Consolidação do projeto **Banheiro Feminino (Opção 2)** (Elétrico R00 com PDF A3 1:25, Modelo 3D Blender + Bonsai reparado, Simulador Web 3D atualizado) e migração completa de `H:\Meu Drive\01. ICENV\Obras_2026` para `clientes/icenv_2026/`.
+* **23/11/2026:** Entrega da arquitetura v3.1 (`Cliente → ProjetoMacro → Obras`), Cockpit Executivo, `ObraControlesScreen`, `ClientsScreen`, stack `docker-compose.dev.yml` + `dev-sync.ps1`, integração completa de `apiService.ts` com PostgreSQL e isolamento estrito por `projetoId` em `BlueprintsScreen.tsx`, `ExecutiveDashboardScreen.tsx` e `MobileCanteiroScreen.tsx`.
+* **27/11/2026:** Consolidação e atualização geral da documentação técnica (`README.md`, `TECSPEC.md`, `MODELO_DE_DADOS.md`, `PRONTUARIO_DO_PRODUTO.md`, `PLANO_TESTE_FRONTEND.md`, `system.md`, `SKILL.md` e Vault) para o padrão v3.1.
+* **28/11/2026:** Implementação da **v3.2** (Repositório Único de NFs com Split Multi-Fases, Condições de Pagamento & Desembolso dinâmico, Devolução Parcial por Item com Crédito em Loja e Expansão Inline de Itens das NFs) e auditoria completa das **23 NFs** reais de Outubro–Novembro/2026 da ICENV (`seed_nfs_nov2026.py`), fechando **R$ 38.969,60** líquidos alocados (`R$ 25.540,51` `OBRA-01` + `R$ 13.429,09` `OBRA-02`). Ver [`HANDOFF_EVOLUCAO_2026-11-28.md`](./HANDOFF_EVOLUCAO_2026-11-28.md).

@@ -1,14 +1,16 @@
 # 📐 Especificação Técnica de Engenharia (Tech Spec)
-## Sistema de Gestão de Obras, Suprimentos e Canteiro — v2.2
+## Sistema de Gestão de Obras, Suprimentos e Canteiro — v3.1
 
 ---
 
 ### Controle do Documento
 * **Projeto:** Sistema Integrado de Obras e Gestão de Suprimentos (ICENV 2026)
-* **Versão:** 2.2 (Refaturamento Real, Migração PostgreSQL 16 & Design System Dark)
-* **Data de Emissão:** 19 de Outubro de 2026
+* **Versão:** 3.1 (Arquitetura Multi-Nível `Cliente → Projeto → Obras`, Persistência PostgreSQL & Isolamento por Obra)
+* **Data de Emissão:** 27 de Novembro de 2026
 * **Classificação:** Documentação Técnica de Arquitetura e Engenharia de Software
-* **Ambiente Operacional:** HomeLab Local (`192.168.15.176`) em Containers Docker + PWA Mobile + DBeaver Desktop
+* **Ambientes Operacionais:**
+  * **Produção HomeLab:** `192.168.15.176` (`docker-compose.homelab.yml` + Tailscale Serve HTTPS + DBeaver Desktop)
+  * **Desenvolvimento Local:** `C:\Docker\projects\sistema_de_obras` (`docker-compose.dev.yml` em NTFS com hot-reload e sincronização Drive via `dev-sync.ps1`)
 
 ---
 
@@ -42,15 +44,19 @@ O **Sistema de Obras** é uma plataforma distribuída offline-first e modular, d
 
 ## 2. Modelo Relacional e Dicionário de Dados (PostgreSQL 16)
 
-O banco relacional `obras_db` implementa 20 tabelas relacionais organizadas em módulos com integridade referencial forte (`FOREIGN KEY`), chaves primárias alfanuméricas/UUIDs e tipos monetários exatos `NUMERIC(14,2)` / `NUMERIC(12,2)`.
+O banco relacional `obras_db` implementa 22 entidades relacionais em `src/backend/app/models/entities.py` organizadas em módulos com integridade referencial forte (`FOREIGN KEY`), chaves primárias alfanuméricas/UUIDs e tipos monetários exatos `NUMERIC(14,2)` / `NUMERIC(12,2)`. Na inicialização do FastAPI (`src/backend/app/main.py`), `ensure_schema_migrations()` aplica colunas aditivas de forma idempotente em bancos já existentes.
 
 ```mermaid
 erDiagram
+    CLIENTE ||--o{ PROJETO_MACRO : "possui"
+    CLIENTE ||--o{ PROJETO : "contrata"
+    PROJETO_MACRO ||--o{ PROJETO : "agrupa_obras"
     PROJETO ||--o{ AMBIENTE : "possui"
     PROJETO ||--o{ CENARIO : "contem"
     PROJETO ||--o{ ETAPA_OBRA : "cronograma"
     PROJETO ||--o{ SERVICO_MAO_OBRA : "contrata"
     PROJETO ||--o{ PLANTA_PROJETO : "documenta"
+    PROJETO ||--o{ REQUISICAO_CAMPO : "recebe_pedidos"
     PROJETO ||--o{ COMPRA : "aloca_desembolso"
     
     AMBIENTE ||--o{ ITEM_PROJETO : "especifica"
@@ -67,16 +73,23 @@ erDiagram
     ITEM_PROJETO ||--o{ ITEM_COMPRA : "atende_item"
     
     PLANTA_PROJETO ||--o{ VERSAO_PLANTA : "versiona"
-    ETAPA_OBRA ||--o{ DIARIO_OBRA_RDO : "diarios"
+    ETAPA_OBRA ||--o{ DIARIO_OBRA_RDO : "registros"
+    REQUISICAO_CAMPO ||--o{ ITEM_REQUISICAO : "itens_solicitados"
 ```
 
 ### 2.1 Especificação das Tabelas Principais
 
-#### 2.1.1 `projeto`
-Entidade raiz que agrupa frentes de obra e seus limites orçamentários.
+#### 2.1.0 `cliente` & `projeto_macro` (Hierarquia de Portfólio v3.1)
+* `cliente`: Contratante global (`id`, `nome`, `tipo` [`Institucional`, `Residencial`, `Comercial`, `Pessoal`], `documento`, `contato_nome`, `telefone`, `email`, `cidade`, `observacoes`, `criado_em`).
+* `projeto_macro`: Programa ou empreendimento agrupador vinculado a um cliente (`id`, `cliente_id` FK, `nome`, `descricao`, `status`, `pasta_documentos`, `data_inicio`, `data_previsao_fim`, `criado_em`).
+
+#### 2.1.1 `projeto` (Obra Individual)
+Entidade isolada de obra que agrupa frentes de serviço, parâmetros técnicos e limites orçamentários.
 * `id` VARCHAR(36) PRIMARY KEY (ex: `proj-icenv-pastoral`, `proj-icenv-masculino`, `proj-icenv-2024`).
-* `nome` VARCHAR(150) NOT NULL: Título formal da obra.
-* `status` VARCHAR(30): `Planejamento`, `Em Execução`, `Concluído`, `Suspenso`.
+* `cliente_id` VARCHAR(36) (FK -> `cliente.id`), `projeto_macro_id` VARCHAR(36) (FK -> `projeto_macro.id`).
+* `codigo_obra` VARCHAR(30) (ex: `OBRA-01`, `OBRA-02`), `nome` VARCHAR(150) NOT NULL, `status` VARCHAR(30) (`Planejamento`, `Em Execução`, `Concluído`, `Pausado`).
+* `tipo_obra` VARCHAR(60), `endereco_obra` TEXT, `responsavel_tecnico` VARCHAR(120), `mestre_obra` VARCHAR(120), `regime_contratacao` VARCHAR(60).
+* `area_total_m2` NUMERIC(10,2), `contingencia_percent` NUMERIC(5,2) DEFAULT 10.00, `observacoes_tecnicas` TEXT.
 * `data_inicio` DATE, `data_previsao_fim` DATE.
 * `orcamento_teto` NUMERIC(14,2): Valor total autorizado.
 * `orcamento_mao_obra` NUMERIC(14,2): Previsão fechada de mão de obra.
@@ -157,8 +170,10 @@ Na Reforma da Casa Pastoral, foram faturadas 8 compras reais consolidadas no ban
 | `compra-zumkeller-86653` | **86.653** | Depósito Zumkeller | 16/10/2026 | **R$ 710,92** | Dinheiro | Tubulações soldáveis Krona 50/25, conexões esgoto 100/75, 20 sc brita e frete | **Quitado** ✅ |
 | `compra-telhanorte-53813` | **53.813** | Telhanorte | 17/10/2026 | **R$ 3.261,79** | Cartão 1x | 37 itens: conexões Tigre, registros Deca, metais Docol Nova Logg, pintura Suvinil/Atlas | **Pendente** (17/11) ⏳ |
 | `compra-telhanorte-005576` | **PED-005576** | Telhanorte | 17/10/2026 | **R$ 863,54** | Cartão 1x | 10,10 m² revestimento Fachada Mint 7,5x25cm e frete | **Pendente** (17/11) ⏳ |
-| `compra-telhanorte-005578` | **PED-005578** | Telhanorte | 17/10/2026 | **R$ 6.536,46** | Cartão 1x | Porcelanato Eliane 90x90 (21,87m²), AC-III (13 sc), Bacia Smart Celite, Cuba Icasa, Vitrô Top Sul e frete | **Pendente** (17/11) ⏳ |
+| `compra-telhanorte-005578` | **PED-005578** | Telhanorte | 17/10/2026 | **R$ 6.636,46** | Cartão 1x | Porcelanato Eliane 90x90 (21,87m²), AC-III (13 sc), Bacia Smart Celite, Cuba Icasa, Vitrô Top Sul e frete | **Pendente** (17/11) ⏳ |
 | `compra-sodimac-1918242567` | **OV-1918242567** | Sodimac | 18/10/2026 | **R$ 4.264,41** | Cartão 6x | 2 Janelas venezianas 6F 100x150cm CRV dormitórios e frete | **Pendente** (6 parcelas) ⏳ |
+
+> **Consolidação Nov/2026 (`seed_nfs_nov2026.py`):** O piloto ICENV 2026 foi expandido para **23 faturas** auditadas (Outubro + Novembro/2026), totalizando **R$ 39.926,04** em compras brutas, **R$ 956,44** em devoluções com crédito (`DEV-005575` de R$ 863,54 e `DEV-53813-C21` de R$ 92,90) e **R$ 38.969,60** de custo líquido alocado (`R$ 25.540,51` em `OBRA-01` Casa Pastoral + `R$ 13.429,09` em `OBRA-02` Banheiro Feminino Opção 2).
 
 ---
 
@@ -166,17 +181,32 @@ Na Reforma da Casa Pastoral, foram faturadas 8 compras reais consolidadas no ban
 
 Prefixos de rota atendidos: `/api/v2/*` (e retrocompatibilidade em `/api/*`).
 
+### 4.0 Módulo de Clientes, Projetos Macro & Cockpit
+* `GET /api/v2/clientes`, `POST /api/v2/clientes`, `PUT /api/v2/clientes/{cliente_id}`: Listagem, criação e atualização do cadastro global de clientes.
+* `GET /api/v2/projetos-macro`, `POST /api/v2/projetos-macro`: Listagem (com filtro opcional `?cliente_id=`) e criação de projetos agrupadores.
+* `GET /api/v2/cockpit/distribuicao`: Retorna a árvore consolidada `Cliente → Projeto → Obras` com totais de compras e percentual físico médio por obra, além de `obras_sem_vinculo`.
+
 ### 4.1 Módulo de Projetos & WBS
 
 #### `GET /api/v2/projetos`
-Retorna a listagem agregada de todos os projetos cadastrados.
-* **Response 200 OK:**
+Retorna a listagem agregada de todos os projetos (obras) cadastrados com vínculo (`cliente_id`, `projeto_macro_id`, `codigo_obra`), características técnicas e métricas consolidadas.
+* **Response 200 OK (resumo):**
 ```json
 [
   {
     "id": "proj-icenv-pastoral",
+    "cliente_id": "cli-icenv",
+    "projeto_macro_id": "macro-icenv-2026",
+    "codigo_obra": "OBRA-01",
     "nome": "1ª Fase: Banheiro Casa Pastoral — Obra ICENV 2026",
     "status": "Em Execução",
+    "tipo_obra": "Reforma Sanitária & Alvenaria",
+    "endereco_obra": "Casa Pastoral — Complexo ICENV",
+    "responsavel_tecnico": "Sandro Almeida",
+    "mestre_obra": "Wagner",
+    "regime_contratacao": "Empreitada Mão de Obra + Compra Direta",
+    "area_total_m2": 3.3,
+    "contingencia_percent": 10.0,
     "data_inicio": "2026-10-13",
     "data_previsao_fim": "2026-11-02",
     "orcamento_teto": 39000.0,
@@ -184,13 +214,16 @@ Retorna a listagem agregada de todos os projetos cadastrados.
     "orcamento_materiais": 22000.0,
     "reserva_tecnica": 3000.0,
     "total_ambientes": 3,
-    "total_itens_wbs": 74,
+    "total_itens_wbs": 0,
     "total_compras_count": 8,
     "total_compras_valor": 19932.96,
-    "percentual_concluido_medio": 28.0
+    "percentual_concluido_medio": 46.7
   }
 ]
 ```
+
+#### `POST /api/v2/projetos`, `PUT /api/v2/projetos/{projeto_id}` & `DELETE /api/v2/projetos/{projeto_id}`
+Criação de nova obra (com geração automática de `Cenário Executivo Padrão`), atualização parcial/completa de parâmetros cadastrais/orçamentários via `ObraControlesScreen` e remoção de obra.
 
 #### `GET /api/v2/projetos/{projeto_id}`
 Retorna a árvore WBS hierárquica completa do projeto, incluindo ambientes, cenários, itens com perdas calculadas, etapas do cronograma, contratos de mão de obra e compras.
@@ -220,44 +253,69 @@ Insere novo item no WBS.
 #### `PUT /api/v2/projetos/{projeto_id}/itens/{item_id}` & `DELETE /api/v2/projetos/{projeto_id}/itens/{item_id}`
 Atualização e exclusão atômica de itens com recálculo automático de subtotais.
 
-### 4.2 Módulo Financeiro & Suprimentos
+#### `PATCH /api/v2/projetos/{projeto_id}/itens/{item_id}/status`
+Atualiza o ciclo de vida do item na WBS (`ativo`, `devolvido`, `substituido`), vinculando `substitui_item_id` e `motivo_devolucao`. Itens marcados como `devolvido` ou `substituido` são excluídos da composição e têm seu subtotal zerado.
 
-* `GET /api/v2/financeiro/compras`: Suporta filtro `?projeto_id=proj-icenv-pastoral` e retorna fornecedores, parcelas e itens de cada nota fiscal.
-* `POST /api/v2/financeiro/compras`: Registro de compra com emissão automática de parcelas de desembolso no calendário.
+### 4.2 Módulo Financeiro, Repositório Único de NFs, Devoluções & Suprimentos
+
+* `GET /api/v2/financeiro/compras`: Suporta filtro `?projeto_id=proj-icenv-pastoral` e retorna fornecedores, alocações entre fases (`nf_alocacao_fase`), parcelas e itens detalhados (incluindo devoluções por item).
+* `POST /api/v2/financeiro/compras`: Registro de compra com emissão automática de parcelas de desembolso no calendário (`parcela_pagamento`) e suporte a condição À vista / Parcelado em `N` vezes.
+* `PATCH /api/v2/compras/{compra_id}/pagamento`: Atualiza forma de pagamento e número de parcelas, recalculando o cronograma de desembolso.
+* `POST /api/v2/compras/{compra_id}/split`: Executa o rateio (`unico`, `percentual`, `valor_manual`, `por_item`) de uma nota fiscal entre fases/obras do cliente via `nf_split_service.py`.
+* `POST /api/v2/compras/{compra_id}/devolucao`: Registra devolução integral ou parcial por item (`item_devolucao`), calcula o crédito proporcional mantendo o frete realizado e as parcelas originais intactas, gera `credito_fornecedor` e permite devolução imediata ou troca na WBS (`devolucao_service.py`).
+* `GET /api/v2/clientes/{cliente_id}/repositorio-nfs` & `POST /api/v2/clientes/{cliente_id}/repositorio-nfs/scan`: Consolida as NFs ingeridas do cliente, detecta pendências de alocação e realiza varredura SHA-256 na pasta `04. Rep_NFs`.
+* `GET /api/v2/clientes/{cliente_id}/creditos` & `POST /api/v2/creditos/{credito_id}/aplicar`: Lista créditos disponíveis por fornecedor e aplica abatimentos (`credito_aplicacao`) em novas compras com emissão de `parcela_pagamento` apenas sobre o saldo líquido remanescente.
+* `GET /api/v2/compras/parcelas` & `GET /api/v2/relatorios/executivo-financeiro`: Listagem analítica de desembolsos futuros e consolidado financeiro executivo.
 * `GET /api/v2/suprimentos/fornecedores`: Lista de parceiros e depósitos homologados com histórico.
 * `GET /api/v2/suprimentos/materiais`: Catálogo mestre com último preço capturado e especificações de embalagem.
 
 ### 4.3 Módulo de Plantas e Pranchas
 
-* `GET /api/v2/projetos/{projeto_id}/plantas`: Retorna pranchas cadastradas (`codigo_prancha`, `disciplina`) com todo o histórico de versões (`revisao: R00, R01`, `status: Vigente/Superada`, notas de revisão do arquiteto e metadados extraídos).
+* `GET /api/v2/projetos/{projeto_id}/plantas`: Retorna pranchas cadastradas exclusivamente para o `projeto_id` informado (`codigo_prancha`, `disciplina`, `arquivo_url`) com todo o histórico de versões (`revisao: R00, R01`, `status: Vigente/Superada`, notas de revisão do arquiteto e metadados extraídos).
+* `POST /api/v2/projetos/{projeto_id}/plantas`: Cadastra uma nova prancha vinculada à obra e cria sua revisão inicial (`R00` por padrão) com registro em `registro_auditoria`.
+* `POST /api/v2/plantas/{planta_id}/versoes`: Registra nova revisão (`R01`, `R02`, etc.), marcando versões anteriores como `Superada` e gravando auditoria.
+* `GET /api/v2/plantas/comparar-versoes?versao_a_id=...&versao_b_id=...`: Compara notas e metadados entre duas revisões de prancha.
 
 ---
 
-## 5. Arquitetura Frontend & Design System (v2.2)
+## 5. Arquitetura Frontend & Design System (v3.1)
 
 ### 5.1 Especificação de Tokens de Design
-O frontend adota o tema **Dark Engineering Cockpit**, otimizado para alto contraste e legibilidade em dispositivos móveis no canteiro sob sol e em telas desktop de escritório:
+O frontend adota o tema **Dark Engineering Cockpit**, otimizado para alto contraste e legibilidade em dispositivos móveis no canteiro e em telas desktop de escritório:
 
-* **Background Base:** `#0b0f19` (Slate 950 com tom de engenharia)
-* **Superfícies de Cards e Containers:** `#0f172a` (Slate 900)
+* **Background Base:** `#060911` (Canvas) e `#0b0f19` (Cards e Container Área da Obra)
+* **Superfícies Auxiliares:** `#070a12` (Sidebar), `#090d16` (Header / Navegação Mobile) e `#0f172a` (Sub-cards)
 * **Bordas Estruturais:** `#1e293b` (Slate 800) e `#334155` (Slate 700)
 * **Acentos e Ações:**
-  * Primário: `#3b82f6` (Blue 500)
+  * Primário / Identidade de Obra: `#f59e0b` / `#fbbf24` (Amber 500/400)
   * Sucesso / Executado / Concluído: `#10b981` (Emerald 500)
-  * Alerta / Atenção: `#f59e0b` (Amber 500)
-  * Perigo / Estouro: `#ef4444` (Red 500)
+  * Informativo / Engenharia: `#3b82f6` / `#38bdf8` (Blue / Sky)
+  * Perigo / Estouro: `#f43f5e` / `#ef4444` (Rose / Red)
 * **Tipografia Numérica:** `font-mono tabular-nums` obrigatório em todos os valores monetários, metragens quadradas e quantitativos, garantindo alinhamento perfeito de colunas.
 
-### 5.2 Navegação e Componentização
-A barra lateral de navegação (`Sidebar.tsx`) é organizada nas seguintes categorias de negócio:
+### 5.2 Navegação Estratificada em 3 Zonas e Isolamento por `projetoId`
+A barra lateral de navegação (`Sidebar.tsx`) e o `Header.tsx` segregam o escopo em 3 zonas independentes:
 
-1. **Visão Geral:** Cockpit Executivo (`ExecutiveDashboardScreen.tsx`).
-2. **Planejamento & WBS:** Projetos & Orçamento WBS (`ProjectsScreen.tsx`) e Pranchas & Plantas (`BlueprintsScreen.tsx`).
-3. **Operação de Campo:** Canteiro Mobile / Fotos / RDO (`MobileCanteiroScreen.tsx`).
-4. **Inteligência & Automação:** Catálogo Mestre (`CatalogScreen.tsx`) e Fornecedores Homologados (`SuppliersScreen.tsx`).
+1. **Portfólio Global:** `CockpitScreen.tsx` (`cockpit`) — Visão hierárquica `Cliente → Projeto Agrupador → Obras` com criação de projetos macro e atalhos diretos.
+2. **Área da Obra (Container Isolado):** Opera estritamente sobre o `activeProject.id` selecionado, sem fallbacks hardcoded entre obras:
+   - *Visão da Obra* (`ExecutiveDashboardScreen.tsx`)
+   - *Controles & Dados* (`ObraControlesScreen.tsx`)
+   - *Engenharia* (`BlueprintsScreen.tsx` vinculada a `/api/v2/projetos/{projetoId}/plantas`)
+   - *Planejamento* (`PhysicalTrackingScreen.tsx`)
+   - *Canteiro de Campo* (`MobileCanteiroScreen.tsx` com checklist isolado por `canteiro_checklist_${project.id}`)
+   - *Orçamentos (WBS)* (`BudgetScreen.tsx`)
+   - *Compras & NFs* (`ExecutionScreen.tsx`)
+3. **Áreas Comuns · Cadastros:** Base compartilhada isolada da obra ativa:
+   - *Clientes* (`ClientsScreen.tsx`)
+   - *Catálogo de Insumos* (`CatalogScreen.tsx`)
+   - *Lojas & Fornecedores* (`SuppliersScreen.tsx`)
+   - *Taxonomia & SINAPI* (`TaxonomyModal.tsx`)
 
-### 5.3 Impressão Pautada de Balcão (A4 Print-Ready)
-O componente `PrintBalcaoModal.tsx` gera ordens de compra limpas formatadas especificamente para impressão monocromática A4 (`@media print`), com linhas para anotação de preços reais e vistos de vendedores em depósitos locais.
+### 5.3 Sincronização Bidirecional com PostgreSQL (`apiService.ts`)
+O serviço `src/frontend/src/services/apiService.ts` hidrata na inicialização (`App.tsx`) os clientes, projetos macro, obras e distribuição do cockpit a partir do FastAPI/PostgreSQL (mantendo `storageService.ts` como cache local resiliente) e persiste criações/edições de clientes, projetos macro, obras (`NewProjectModal.tsx` e `ObraControlesScreen.tsx`), pranchas e revisões (`BlueprintsScreen.tsx`).
+
+### 5.4 Impressão Pautada de Balcão (A4 Print-Ready)
+O componente `PrintBalcaoModal.tsx` e o endpoint `GET /api/v2/impressoes/lista-compras` geram ordens de compra limpas formatadas especificamente para impressão monocromática A4 (`@media print`), com linhas para anotação de preços reais e vistos de vendedores em depósitos locais.
 
 ---
 
@@ -310,8 +368,9 @@ ORDER BY pp.data_vencimento;
 
 ## 7. DevOps, Resiliência e Manutenção
 
-### 7.1 Gestão de Containers Docker
+### 7.1 Gestão de Containers Docker (HomeLab & Dev Local)
 
+**Produção HomeLab (`docker-compose.homelab.yml`):**
 ```bash
 # Reiniciar backend após atualizações
 docker restart obras_backend
@@ -321,6 +380,16 @@ docker logs -f obras_backend --tail 50
 
 # Executar rotina de re-seed e migração
 docker exec obras_backend python -m app.db.seed_projetos_completo
+```
+
+**Desenvolvimento Local Windows (`C:\Docker\projects\sistema_de_obras\docker-compose.dev.yml`):**
+```powershell
+# Subir ambiente Dev (obras_dev_frontend:3080, obras_dev_backend:8080, obras_dev_db:5435)
+docker compose -f "C:\Docker\projects\sistema_de_obras\docker-compose.dev.yml" up -d --build
+
+# Sincronizar Drive <-> Dev (NTFS compatível com bind-mounts WSL2)
+powershell -ExecutionPolicy Bypass -File "C:\Docker\projects\sistema_de_obras\dev-sync.ps1" -Direction to-dev
+powershell -ExecutionPolicy Bypass -File "C:\Docker\projects\sistema_de_obras\dev-sync.ps1" -Direction to-drive
 ```
 
 ### 7.2 Rotina de Backup do Banco (`pg_dump`)

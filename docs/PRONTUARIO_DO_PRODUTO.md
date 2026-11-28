@@ -52,7 +52,8 @@ A base de lojas do app já nasce pré-populada com os parceiros históricos da i
 | **Fase 4 — Web Cockpit & DBeaver**| Dashboard Gerencial com Curva S, Tracker de Faturas Reais, Módulo de Plantas e DBeaver | Gestão de Diretoria, prestação de contas e auditoria SQL direta desktop | **Concluído** ✅ |
 | **Fase 5 — Mobile PWA Macro v2.2**| Design System Dark `#0b0f19`, Sidebar categorizada, Lightbox de canteiro, tabular-nums | Acompanhamento do canteiro sem atrito para o gestor em campo | **Concluído** ✅ |
 | **Fase 6 — Ingestão Agêntica de NFs (IA Multimodal)** | Pipeline Híbrido: Fast-path XML SEFAZ + Gemini Vision para Cupons Térmicos (NFC-e/SAT) + Reconciliador WBS | Automação total de lançamento fiscal em Compras & Notas Fiscais, sem digitação manual | **Concluído** ✅ |
-| **Fase 7 — Automação N8N & WhatsApp** | Workflow N8N para grupo da obra (áudio pedreiro Wagner → IA → Requisições) | Integração com WhatsApp | **Pendente / Próximo** ⏳ |
+| **Fase 7 — Automação N8N & WhatsApp (v3.0)** | Workflow N8N (`LTaP8RbG4OgBQEWz`) + Evolution API v2 para grupo da obra → IA → `requisicao_campo` no PostgreSQL e painel com polling 15s | Integração com WhatsApp oficial `"Obra ICENV"` | **Concluído** ✅ |
+| **Fase 8 — Arquitetura Multi-Nível & Isolamento por Obra (v3.1)** | Hierarquia `Cliente → Projeto → Obras`, `CockpitScreen`, `ObraControlesScreen`, `ClientsScreen`, persistência PostgreSQL via `apiService.ts` e isolamento completo por `projetoId` (`BlueprintsScreen`, `ExecutiveDashboardScreen`, `MobileCanteiroScreen`) | Segregação completa entre Casa Pastoral (`OBRA-01`), Fase 2 (`OBRA-02`) e novos clientes/obras | **Concluído** ✅ |
 
 
 ---
@@ -173,21 +174,29 @@ Integrado ao cronograma de 5 semanas com início em **13/10/2026**:
 
 ## 9. Modelo de Dados Atualizado (Entidades Relacionais)
 
-- **Usuario** (`id`, `nome`, `cargo`, `permissao`)
-- **Fornecedor / Loja** (`id`, `nome`, `tipo_parceiro`, `endereco`, `telefone`, `cnpj`, `coordenadas`)
-- **Categoria** (`id`, `classe`, `categoria`, `tipo`, `unidade_padrao`)
-- **Material** (`id`, `categoria_id`, `descricao`, `fabricante`, `modelo`, `sku`, `unidade_venda`, `fator_embalagem`, `foto_referencia_url`)
-- **Preco_Captura** (`id`, `material_id`, `loja_id`, `preco_vista`, `preco_prazo`, `data_captura`, `usuario_id`)
-- **Projeto** (`id`, `nome`, `status`, `data_inicio`, `orcamento_teto`)
-- **Ambiente** (`id`, `projeto_id`, `nome`, `area_piso`, `area_parede`)
+- **Usuario** (`id`, `nome`, `cargo`, `papel`, `permissao`)
+- **Fornecedor / Loja** (`id`, `nome`, `tipo_parceiro`, `especialidade`, `endereco`, `telefone_contato`, `cnpj`, `latitude`, `longitude`)
+- **Categoria** (`id`, `classe`, `tipo`, `unidade_padrao`, `fator_embalagem_padrao`)
+- **Material** (`id`, `categoria_id`, `descricao`, `fabricante`, `modelo_sku`, `unidade_venda`, `fator_embalagem`, `foto_referencia_url`)
+- **Preco_Captura** (`id`, `material_id`, `fornecedor_id`, `preco_vista`, `preco_prazo`, `data_captura`, `usuario_id`)
+- **Cliente** (`id`, `nome`, `tipo`, `documento`, `contato_nome`, `telefone`, `email`, `cidade`, `observacoes`)
+- **Projeto_Macro** (`id`, `cliente_id`, `nome`, `descricao`, `status`, `pasta_documentos`, `data_inicio`, `data_previsao_fim`)
+- **Projeto (Obra)** (`id`, `cliente_id`, `projeto_macro_id`, `codigo_obra`, `nome`, `status`, `tipo_obra`, `endereco_obra`, `responsavel_tecnico`, `mestre_obra`, `regime_contratacao`, `area_total_m2`, `contingencia_percent`, `data_inicio`, `data_previsao_fim`, `orcamento_teto`, `orcamento_mao_obra`, `orcamento_materiais`, `reserva_tecnica`, `observacoes_tecnicas`)
+- **Planta_Projeto** (`id`, `projeto_id`, `codigo_prancha`, `titulo`, `disciplina`, `arquivo_url`) & **Versao_Planta** (`id`, `planta_id`, `revisao`, `data_emissao`, `autor_arquiteto`, `aprovador_gestor`, `status`, `notas_alteracao`, `metadados_extracao`)
+- **Ambiente** (`id`, `projeto_id`, `nome`, `area_piso`, `area_parede`, `perimetro`, `planta_id`, `versao_planta_id`, `coordenadas_quadrante`)
 - **Cenario** (`id`, `projeto_id`, `nome`, `ativo`)
-- **Item_Projeto** (`id`, `ambiente_id`, `material_id`, `cenario_id`, `qtd_calculada`, `qtd_embalagem_fechada`, `preco_estimado_unit`)
-- **Servico_MaoDeObra** (`id`, `projeto_id`, `prestador_nome`, `descricao_etapa`, `valor_fechado`, `status_pagamento`)
-- **Compra** (`id`, `fornecedor_id`, `numero_nf`, `data_compra`, `valor_total`, `forma_pagamento`, `num_parcelas`, `foto_comprovante_url`)
-- **Item_Compra** (`id`, `compra_id`, `item_projeto_id`, `material_id`, `qtd_comprada`, `preco_pago_unit`)
-- **Parcela_Pagamento** (`id`, `compra_id`, `numero_parcela`, `data_vencimento`, `valor_parcela`, `status_pago`)
-- **Etapa_Obra** (`id`, `projeto_id`, `nome`, `semana_prevista`, `status`, `percentual_concluido`)
-- **Diario_Obra_RDO** (`id`, `etapa_id`, `data`, `clima`, `efetivo_presente`, `relato_atividades`, `fotos_urls`)
+- **Item_Projeto** (`id`, `ambiente_id`, `material_id`, `cenario_id`, `qtd_necessaria_liquida`, `margem_perda_pct`, `qtd_calculada_bruta`, `qtd_embalagem_fechada`, `preco_unitario_estimado`, `status_item`, `substitui_item_id`, `motivo_devolucao`)
+- **Servico_MaoDeObra** (`id`, `projeto_id`, `prestador_nome`, `escopo_etapa`, `valor_contratado`, `valor_pago_acumulado`, `status`)
+- **Compra** (`id`, `cliente_id`, `projeto_macro_id`, `projeto_id`, `fornecedor_id`, `numero_nf`, `chave_acesso`, `arquivo_hash_sha256`, `arquivo_repositorio_path`, `tipo_documento`, `status_fiscal`, `credito_utilizado`, `compra_origem_id`, `data_compra`, `valor_total`, `valor_desconto_geral`, `valor_frete`, `forma_pagamento`, `quantidade_parcelas`, `foto_nf_url`)
+- **Nf_Alocacao_Fase** (`id`, `compra_id`, `projeto_id`, `ambiente_id`, `criterio_split`, `percentual_alocado`, `valor_alocado`)
+- **Item_Compra** (`id`, `compra_id`, `item_projeto_id`, `projeto_id`, `alocacao_id`, `material_id`, `descricao_nf`, `qtd_comprada`, `preco_unitario_real`, `qtd_devolvida`, `valor_devolvido`, `status_item_compra`)
+- **Item_Devolucao** (`id`, `compra_devolucao_id`, `item_compra_id`, `projeto_id`, `qtd_devolvida`, `valor_unitario_base`, `valor_desconto_proporcional`, `valor_devolvido_liquido`)
+- **Credito_Fornecedor** (`id`, `cliente_id`, `fornecedor_id`, `projeto_origem_id`, `compra_origem_id`, `compra_devolucao_id`, `valor_total`, `valor_utilizado`, `saldo_disponivel`, `status`) & **Credito_Aplicacao** (`id`, `credito_id`, `compra_destino_id`, `valor_aplicado`, `data_aplicacao`)
+- **Parcela_Pagamento** (`id`, `compra_id`, `numero_parcela`, `data_vencimento`, `valor_parcela`, `status`)
+- **Etapa_Obra** (`id`, `projeto_id`, `nome_etapa`, `semana_cronograma`, `status`, `percentual_concluido`)
+- **Diario_Obra_RDO** (`id`, `etapa_obra_id`, `data_registro`, `condicoes_climaticas`, `efetivo_pedreiros`, `efetivo_ajudantes`, `atividades_realizadas`, `fotos_urls`)
+- **Requisicao_Campo** (`id`, `projeto_id`, `remetente_nome`, `canal`, `texto_original`, `audio_url`, `status`) & **Item_Requisicao** (`id`, `requisicao_id`, `descricao_informal`, `qtd_solicitada`, `unidade_solicitada`, `material_sugerido_id`, `loja_sugerida_id`, `status`)
+- **Registro_Auditoria** (`id`, `usuario_id`, `usuario_nome`, `papel`, `acao`, `entidade`, `entidade_id`, `detalhes`, `data_hora`)
 
 ---
 
@@ -202,6 +211,9 @@ Integrado ao cronograma de 5 semanas com início em **13/10/2026**:
 | **v1.2** | 03/10/2026 | Pair Programming / Antigravity | **Módulo 1 Mobile-First PWA:** Implementação do leitor de etiquetas com OCR multimodal assistido, conversor automático de embalagem em tempo real, endpoints REST (`/materiais`, `/captura/analisar`, `/captura/salvar`) e manifest PWA para instalação direta em celulares. |
 | **v2.0** | 19/10/2026 | Pair Programming / Antigravity | **Refatoração Diretor Piloto:** Migração da operação pesada do mobile para Terminal/CLI Agêntico + N8N (pedidos de materiais via grupo WhatsApp por áudio/texto), operação agêntica tripla estratificada para arquitetos (Chat natural sem atrito, IDE com Slash Commands e Terminal CLI), módulo de impressão de lista de compras para balcão, controle e versionamento de pranchas arquitetônicas, e PWA redefinido como painel executivo macro. |
 | **v2.2** | 19/10/2026 | Pair Programming / Antigravity | **Consolidação do Refaturamento & Migração PostgreSQL 16:** Hidratação completa e reconciliação das 8 faturas reais (R$ 19.932,96) com 13 parcelas, unificação relacional dos 3 projetos (`proj-icenv-pastoral`, `proj-icenv-masculino`, `proj-icenv-2024`) com 88 itens de WBS, design system de engenharia v2.2 (Dark Theme `#0b0f19`, tabular-nums, Sidebar categorizada, Lightbox) e parametrização para auditoria SQL via DBeaver Desktop. |
+| **v3.0** | 23/10/2026 | Pair Programming / Antigravity | **Automação Agêntica de Canteiro & WhatsApp Inbound:** Integração Evolution API v2 + n8n (`LTaP8RbG4OgBQEWz`), ingestão automática para `requisicao_campo`/`item_requisicao` no PostgreSQL, painel em tempo real com polling de 15s em `MobileCanteiroScreen.tsx` e remoção da rotina *"Recarregar Piloto"*. |
+| **v3.1** | 23–27/11/2026 | Pair Programming / Antigravity | **Arquitetura Multi-Nível & Isolamento por Obra:** Hierarquia `Cliente → ProjetoMacro → Obras`, `CockpitScreen.tsx`, `ObraControlesScreen.tsx`, `ClientsScreen.tsx`, navegação estratificada em 3 zonas, persistência bidirecional PostgreSQL em `apiService.ts` (`/clientes`, `/projetos-macro`, `/cockpit/distribuicao`, `PUT /projetos/{id}`, `/projetos/{id}/plantas`), isolamento estrito por `projetoId` (`BlueprintsScreen.tsx`, `ExecutiveDashboardScreen.tsx`, `MobileCanteiroScreen.tsx`) e stack Docker Dev local (`docker-compose.dev.yml` + `dev-sync.ps1`). |
+| **v3.2** | 28/11/2026 | Pair Programming / Antigravity | **Repositório Único de NFs, Split Multi-Fases, Devoluções Parciais por Item & Crédito em Loja:** Criação de `NfRepositoryScreen.tsx`, `NfSplitModal.tsx`, `PaymentConditionControl.tsx`, `DevolucaoCreditoModal.tsx` e `NfItensExpandPanel.tsx`; tabelas `nf_alocacao_fase`, `item_devolucao`, `credito_fornecedor` e `credito_aplicacao`; regra de devolução parcial com crédito proporcional (preservando frete realizado e parcelas originais da NF) + exclusão da composição/preço WBS; reconciliação das 23 NFs reais ICENV (`R$ 39.926,04` brutos, `R$ 956,44` devoluções, `R$ 38.969,60` líquido). |
 
 
 

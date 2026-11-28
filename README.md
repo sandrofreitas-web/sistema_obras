@@ -95,14 +95,37 @@ docker exec obras_db pg_dump -U obras_user -d obras_db --clean --if-exists > /sr
 
 ---
 
+## 💻 Ambiente Docker de Desenvolvimento Local (Estação Windows)
+
+Para desenvolver e testar sem impactar o ambiente de produção do Home Lab, o projeto opera com uma stack isolada em `C:\Docker\projects\sistema_de_obras` (NTFS real, compatível com bind mounts WSL2 e hot-reload):
+
+| Serviço | Container Dev | Porta | Hot-Reload / Função |
+| :--- | :--- | :--- | :--- |
+| **Frontend Dev** | `obras_dev_frontend` | `3080` (`http://localhost:3080`) | Vite HMR com polling + proxy `/api` |
+| **Backend Dev** | `obras_dev_backend` | `8080` (`http://localhost:8080/docs`) | `uvicorn --reload` + migração aditiva automática |
+| **PostgreSQL 16 Dev** | `obras_dev_db` | `5435` | Volume isolado `obras_dev_pgdata` |
+
+```powershell
+# Subir ambiente dev a partir do workspace NTFS
+docker compose -f "C:\Docker\projects\sistema_de_obras\docker-compose.dev.yml" up -d --build
+
+# Sincronizar alterações entre Google Drive (canônico) e C:\Docker\projects\sistema_de_obras (dev)
+powershell -ExecutionPolicy Bypass -File "C:\Docker\projects\sistema_de_obras\dev-sync.ps1" -Direction to-dev
+powershell -ExecutionPolicy Bypass -File "C:\Docker\projects\sistema_de_obras\dev-sync.ps1" -Direction to-drive
+```
+
+---
+
 ## 🧭 Estrutura do Repositório
 
-| Diretório | Descrição |
+| Diretório / Arquivo | Descrição |
 | :--- | :--- |
-| [`📁 docs/`](./docs/) | Prontuário do produto, especificações funcionais e modelo de dados detalhado. |
-| [`📁 vault/`](./vault/) | Base de conhecimento (Vault) com histórico de decisões, benchmarking 2024 e premissas. |
+| [`📁 docs/`](./docs/) | Prontuário do produto, Tech Spec v3.1, plano de testes e modelo de dados detalhado. |
+| [`📁 vault/`](./vault/) | Base de conhecimento (Vault) com decisões arquiteturais, handoffs, benchmarking 2024 e premissas. |
 | [`📁 data/`](./data/) | Seeds e esquemas iniciais de dados (lojas homologadas, taxonomia de materiais). |
-| [`📁 src/`](./src/) | Código-fonte da aplicação (PWA / Frontend / Backend). |
+| [`📁 src/`](./src/) | Código-fonte da aplicação (Frontend React/Vite + Backend FastAPI). |
+| [`📁 .agents/`](./.agents/) | Regras operacionais (`obras-gestor.md`) e skills do ecossistema (`obras-gestor`, `icenv-edificacao`). |
+| `📄 docker-compose.dev.yml` / `dev-sync.ps1` | Stack Docker Dev local (NTFS) e sincronização bidirecional com o Google Drive. |
 | `📁 clientes/` | Projetos de clientes (CAD, BIM, memoriais, fotos e orçamentos; ignorado no `.gitignore` e sincronizado via Google Drive). |
 
 ---
@@ -127,3 +150,16 @@ docker exec obras_db pg_dump -U obras_user -d obras_db --clean --if-exists > /sr
   - Processamento de mensagens e transcrição de áudio via IA com matching de catálogo e persistência direta no PostgreSQL (`requisicao_campo` e `item_requisicao`).
   - Painel em tempo real no PWA (`MobileCanteiroScreen.tsx`) com polling automático (15s) e botão de homologação.
   - Remoção definitiva da rotina *"Recarregar Piloto"*, estabelecendo o banco de dados como Single Source of Truth.
+* [x] **v3.1 (Arquitetura Multi-Nível, Persistência PostgreSQL & Isolamento por Obra):**
+  - Hierarquia em 3 níveis: **Cliente → Projeto (`ProjetoMacro`) → Obras (`Projeto`)**.
+  - **Cockpit Executivo (`CockpitScreen.tsx`):** Distribuição consolidada Cliente / Projeto / Obras com telemetria físico-financeira e atalhos diretos para cada frente da obra.
+  - **Área da Obra Ativa (Isolada):** Agrupamento dedicado para cada obra (*Visão da Obra*, *Controles & Dados* em `ObraControlesScreen.tsx`, *Engenharia*, *Planejamento*, *Canteiro*, *Orçamentos WBS* e *Compras & NFs*).
+  - **Áreas Comuns Separadas:** Base compartilhada isolada na navegação (*Clientes* em `ClientsScreen.tsx`, *Catálogo de Insumos*, *Lojas & Fornecedores* e *Taxonomia & SINAPI*).
+  - **API Backend & Sincronização (`apiService.ts`):** Novos modelos `Cliente` e `ProjetoMacro`, endpoints `/clientes`, `/projetos-macro`, `/cockpit/distribuicao`, `POST`/`PUT /projetos/{id}`, `/projetos/{id}/plantas` e `/plantas/{id}/versoes`, migração aditiva automática na inicialização do FastAPI e persistência bidirecional de `ClientsScreen`, `CockpitScreen`, `ObraControlesScreen`, `NewProjectModal` e `BlueprintsScreen`.
+  - **Isolamento Estrito por `projetoId`:** Remoção de fallbacks hardcoded em `BlueprintsScreen.tsx`, `ExecutiveDashboardScreen.tsx` e `MobileCanteiroScreen.tsx`.
+* [x] **v3.2 (Repositório Único de NFs, Split Multi-Fases, Devoluções por Item & Crédito em Loja):**
+  - **Repositório Único de NFs & Split Multi-Fases:** Tela `NfRepositoryScreen.tsx`, modal `NfSplitModal.tsx`, serviço `nf_split_service.py` e entidade `NfAlocacaoFase` (`nf_alocacao_fase`) com varredura SHA-256 em `04. Rep_NFs` e rateio de notas entre fases/obras (`OBRA-01` Casa Pastoral e `OBRA-02` Banheiro Feminino Opção 2).
+  - **Condições de Pagamento & Desembolso Dinâmico:** `PaymentConditionControl.tsx` e `paymentSchedule.ts` (À vista / Em `N` vezes / `credito_loja`), recálculo de `parcela_pagamento` via `PATCH /api/v2/compras/{id}/pagamento` preservando parcelas originais em devoluções por crédito.
+  - **Devoluções Parciais por Item & Crédito em Loja:** `DevolucaoCreditoModal.tsx`, `devolucao_service.py`, entidades `ItemDevolucao`, `CreditoFornecedor` e `CreditoAplicacao`, gerando crédito proporcional dos itens devolvidos (frete mantido no custo realizado) e exclusão de itens `devolvido`/`substituido` da composição e do preço da WBS (`budgetComposition.ts`).
+  - **Expansão Inline de Itens das NFs (`NfItensExpandPanel.tsx`):** Abertura dos itens das faturas no Cockpit da Obra (`ExecutiveDashboardScreen.tsx`), Execução Financeira (`ExecutionScreen.tsx`) e Repositório de NFs (`NfRepositoryScreen.tsx`) com fase alocada, status por item e atalho direto *Devolver / Trocar*.
+  - **Auditoria & Reconciliação ICENV 2026 (`seed_nfs_nov2026.py`):** `23` NFs reconciliadas (`R$ 39.926,04` brutos, `R$ 956,44` em devoluções, `R$ 38.969,60` líquidos alocados entre `OBRA-01` `R$ 25.540,51` e `OBRA-02` `R$ 13.429,09`).

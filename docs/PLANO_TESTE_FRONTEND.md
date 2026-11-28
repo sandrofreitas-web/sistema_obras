@@ -1,14 +1,15 @@
-# 🧪 Plano de Testes do Frontend v2.0 — Sistema de Obras (ICENV 2026)
+# 🧪 Plano de Testes do Frontend v3.1 — Sistema de Obras (ICENV 2026)
 
 ## 1. Objetivo e Escopo
 
-Garantir a confiabilidade operacional, a estabilidade visual e a ergonomia de uso do **Frontend Web Desktop & Mobile PWA** do Sistema de Obras antes da entrada em produção e da integração do pipeline N8N/WhatsApp (Fase 6).
+Garantir a confiabilidade operacional, a estabilidade visual, o isolamento de dados por `projetoId` e a persistência bidirecional com o PostgreSQL no **Frontend Web Desktop & Mobile PWA** do Sistema de Obras.
 
 ### 🎯 Metas de Qualidade:
-1. **Fidelidade Físico-Financeira:** Apresentação exata dos números do piloto ICENV 2026 (Teto R$ 53.800,00, Mão de Obra Wagner R$ 32.500,00 e Faturas de 17-18/10 R$ 14.926,20).
-2. **Operação de Balcão (A4 Print-Ready):** Garantir que a lista de compras para cotação presencial seja impressa sem quebras desnecessárias, com fontes nítidas e colunas para preenchimento manual do vendedor.
-3. **Controle de Projetos & Plantas:** Rastreamento seguro das revisões de pranchas (ARQ-01 e HID-01) com isolamento de responsabilidades (Arquiteto autor vs Gestor aprovador).
-4. **Ergonomia Mobile Macro:** No celular, a interface deve atuar como painel executivo e captura rápida, sem sobrecarregar o gestor em campo com tabelas complexas.
+1. **Arquitetura Multi-Nível (`Cliente → Projeto → Obras`):** Validar criação e edição de clientes, projetos agrupadores e parâmetros de obra no Cockpit e Controles com persistência real no PostgreSQL.
+2. **Isolamento Completo por Obra (`projetoId`):** Garantir que pranchas (`BlueprintsScreen`), compras/tetos (`ExecutiveDashboardScreen`) e checklists de canteiro (`MobileCanteiroScreen`) nunca vazem dados da Casa Pastoral para outras obras.
+3. **Fidelidade Físico-Financeira:** Apresentação exata dos números do piloto ICENV 2026 (Casa Pastoral `OBRA-01` e Fase 2 `OBRA-02`).
+4. **Operação de Balcão (A4 Print-Ready):** Garantir que a lista de compras para cotação presencial seja impressa sem quebras desnecessárias, com fontes nítidas e colunas para preenchimento manual do vendedor.
+5. **Ergonomia Mobile Macro:** No celular, a interface deve atuar como painel executivo e captura rápida, sem sobrecarregar o gestor em campo com tabelas complexas.
 
 ---
 
@@ -16,8 +17,8 @@ Garantir a confiabilidade operacional, a estabilidade visual e a ergonomia de us
 
 | Ambiente | Host / URL | Configuração / Container |
 | :--- | :--- | :--- |
-| **Local / Dev** | `http://localhost:3080` ou `http://localhost:5173` | Node.js / Vite Server |
-| **HomeLab (Ubuntu Server)** | `http://192.168.15.176:3080` ou `http://ubuntu-server.tail01de12.ts.net:3080` | Container Docker `sistema-obras-frontend` |
+| **Local / Dev** | `http://localhost:3080` (API `http://localhost:8080`) | `docker-compose.dev.yml` (`obras_dev_frontend`, `obras_dev_backend`, `obras_dev_db`) |
+| **HomeLab (Ubuntu Server)** | `http://192.168.15.176:3080` ou `https://ubuntu-server.tail01de12.ts.net` | `docker-compose.homelab.yml` (`obras_frontend`, `obras_backend`, `obras_db`) |
 | **Mobile PWA** | Smartphone via rede local / Tailscale | Chrome Mobile / Safari iOS (Add to Home Screen) |
 
 ---
@@ -51,14 +52,14 @@ Garantir a confiabilidade operacional, a estabilidade visual e a ergonomia de us
 
 ---
 
-### 📐 Suite 3: Gestão e Versionamento de Plantas
+### 📐 Suite 3: Gestão e Versionamento de Plantas (Isolada por `projetoId`)
 **Componente:** `BlueprintsScreen.tsx`
 
 | ID | Cenário | Passos de Execução | Resultado Esperado | Status |
 | :---: | :--- | :--- | :--- | :---: |
-| **TC-12** | **Catálogo de Pranchas Oficiais** | 1. Acessar a aba *Plantas & Revisões* no menu lateral. | Listar pranchas `ARQ-01` (Arquitetura) e `HID-01` (Hidráulica Tigre) com tags de status *Vigente* e revisão `R01`. | [ ] |
-| **TC-13** | **Histórico de Revisões e Diffs** | 1. Clicar no card da prancha `ARQ-01`.<br/>2. Expandir versão `R01` e comparar com `R00`. | Exibir metadados: Data 17/10/2026, Autor Arquiteto, Aprovador Sandro Gestor, e notas: ampliação do nicho para 70x35cm e realocação do duto Tigre 50mm. | [ ] |
-| **TC-14** | **Modal de Upload de Nova Prancha** | 1. Clicar no botão *+ Enviar Nova Revisão*.<br/>2. Simular seleção de disciplina e código de prancha. | Modal abre validando campos obrigatórios (Código, Revisão, Autor, Notas de alteração). | [ ] |
+| **TC-12** | **Carregamento via API por Obra** | 1. Selecionar `OBRA-01` (Casa Pastoral) e acessar *Engenharia*.<br/>2. Alternar para `OBRA-02`. | Em `OBRA-01`, listar `ARQ-01` carregada de `/api/v2/projetos/proj-icenv-pastoral/plantas`. Em `OBRA-02` (sem plantas), exibir estado vazio isolado sem vazar `ARQ-01`. | [ ] |
+| **TC-13** | **Histórico de Revisões e Metadados** | 1. Clicar no card da prancha `ARQ-01`.<br/>2. Alternar entre `R01` e `R00` no seletor de revisão. | Exibir data, autor, aprovador, notas de alteração e quadro de áreas vindos do PostgreSQL. | [ ] |
+| **TC-14** | **Cadastro de Nova Prancha e Nova Revisão** | 1. Clicar em *Nova Prancha* em uma obra e salvar.<br/>2. Clicar em *+ Subir Nova Revisão* e homologar `R01`.<br/>3. Recarregar a página (`F5`). | Prancha e revisão persistidas no PostgreSQL (`POST /projetos/{id}/plantas` e `POST /plantas/{id}/versoes`) e mantidas após recarregamento. | [ ] |
 
 ---
 
@@ -93,11 +94,30 @@ Garantir a confiabilidade operacional, a estabilidade visual e a ergonomia de us
 | **TC-22** | **Limpeza de Cache e Forçar Atualização** | 1. Clicar no botão de versão `v1.2.4` com ícone de recarga no Header. | O sistema limpa caches do Service Worker e recarrega a página garantindo a última versão. | [ ] |
 | **TC-23** | **Persistência de Dados (LocalStorage)** | 1. Recarregar a página (`F5`). | Todos os dados da obra piloto ICENV 2026, faturas e pranchas permanecem intactos. | [ ] |
 
+### 🏛️ Suite 7: Arquitetura Multi-Nível v3.1 & Persistência PostgreSQL
+**Componentes:** `CockpitScreen.tsx`, `ClientsScreen.tsx`, `ObraControlesScreen.tsx`, `NewProjectModal.tsx`
+
+| ID | Cenário | Passos de Execução | Resultado Esperado | Status |
+| :---: | :--- | :--- | :--- | :---: |
+| **TC-24** | **Cadastro e Edição de Cliente** | 1. Acessar *Áreas Comuns → Clientes*.<br/>2. Criar ou editar cliente e salvar.<br/>3. Recarregar a página (`F5`). | Requisição `POST` / `PUT /api/v2/clientes` persistida no PostgreSQL e refletida após reload. | [ ] |
+| **TC-25** | **Novo Projeto Agrupador e Nova Obra** | 1. No *Cockpit*, criar novo `ProjetoMacro`.<br/>2. Criar nova obra no modal *Nova Obra*.<br/>3. Recarregar a página (`F5`). | Chamadas `POST /api/v2/projetos-macro` e `POST /api/v2/projetos` persistem a árvore `Cliente → Projeto → Obra` no banco. | [ ] |
+| **TC-26** | **Controles & Dados da Obra** | 1. Abrir *Controles & Dados* da obra ativa.<br/>2. Alterar endereço, mestre, área ou tetos e salvar.<br/>3. Recarregar a página (`F5`). | `PUT /api/v2/projetos/{id}` persiste os parâmetros no PostgreSQL e a obra reaparece atualizada após reload. | [ ] |
+
+---
+
+### 🔒 Suite 8: Isolamento Completo entre Obras
+**Componentes:** `ExecutiveDashboardScreen.tsx`, `MobileCanteiroScreen.tsx`, `BlueprintsScreen.tsx`
+
+| ID | Cenário | Passos de Execução | Resultado Esperado | Status |
+| :---: | :--- | :--- | :--- | :---: |
+| **TC-27** | **Zero Vazamento Financeiro no Dashboard** | 1. Selecionar `OBRA-02` (ou obra nova sem compras) e abrir *Visão da Obra*. | Exibir `R$ 0,00` de compras realizadas (sem herdar as 8 faturas ou o teto de `53.825` da Casa Pastoral). | [ ] |
+| **TC-28** | **Checklist de Canteiro Isolado** | 1. No *Canteiro*, marcar item no checklist da `OBRA-01`.<br/>2. Trocar para `OBRA-02`. | O checklist da `OBRA-02` recarrega limpo (`canteiro_checklist_{project.id}`) e o cabeçalho exibe o código/nome da obra ativa. | [ ] |
+
 ---
 
 ## 4. Roteiro Prático de Execução
 
-1. **Acessar a Aplicação:** Abrir o frontend no navegador (`http://localhost:3080` ou IP do servidor HomeLab).
-2. **Executar as 6 Suites Sequencialmente:** Preencher a coluna de status com `[OK]` ou apontar divergências.
+1. **Acessar a Aplicação:** Abrir o frontend no navegador (`http://localhost:3080` ou URL do HomeLab).
+2. **Executar as 8 Suites Sequencialmente:** Preencher a coluna de status com `[OK]` ou apontar divergências.
 3. **Verificar a Impressão Real:** Fazer teste com *Destino: Salvar como PDF* para a Lista de Balcão e para o Relatório do Cliente.
-4. **Liberar Fase 6:** Confirmando o correto funcionamento da interface, avançar para a automação N8N e WhatsApp.
+4. **Validar Persistência SQL:** Conferir registros gravados no `obras_dev_db` (porta `5435`) após `F5`.

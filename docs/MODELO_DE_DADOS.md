@@ -8,6 +8,9 @@ Este documento descreve as entidades, relacionamentos, chaves e tipos de dados d
 
 ```mermaid
 erDiagram
+    CLIENTE ||--o{ PROJETO_MACRO : "possui"
+    CLIENTE ||--o{ PROJETO : "contrata"
+    PROJETO_MACRO ||--o{ PROJETO : "agrupa_obras"
     USUARIO ||--o{ PRECO_CAPTURA : "registra"
     USUARIO ||--o{ REGISTRO_AUDITORIA : "audita"
     FORNECEDOR ||--o{ PRECO_CAPTURA : "oferece"
@@ -28,8 +31,14 @@ erDiagram
     AMBIENTE }o--|| PLANTA_PROJETO : "referencia_prancha"
     AMBIENTE }o--|| VERSAO_PLANTA : "revisao_ativa"
     CENARIO ||--o{ ITEM_PROJETO : "variavel_cenario"
+    CLIENTE ||--o{ COMPRA : "repositorio_fiscal"
+    COMPRA ||--o{ NF_ALOCACAO_FASE : "rateia_por_obra"
+    PROJETO ||--o{ NF_ALOCACAO_FASE : "recebe_alocacao"
     COMPRA ||--o{ ITEM_COMPRA : "detalha"
+    ITEM_COMPRA ||--o{ ITEM_DEVOLUCAO : "registra_devolucao"
     COMPRA ||--o{ PARCELA_PAGAMENTO : "desembolso"
+    FORNECEDOR ||--o{ CREDITO_FORNECEDOR : "emite_credito"
+    CREDITO_FORNECEDOR ||--o{ CREDITO_APLICACAO : "abate_em"
     ETAPA_OBRA ||--o{ DIARIO_OBRA_RDO : "registros"
     REQUISICAO_CAMPO ||--o{ ITEM_REQUISICAO : "itens_solicitados"
 ```
@@ -51,12 +60,12 @@ Representa lojas, home centers, depósitos e prestadores comerciais.
 * `latitude` / `longitude` (DECIMAL(10,8)): Coordenadas GPS para detecção automática de loja no app.
 
 #### Tabela: `categoria`
-Taxonomia multinível configurável (`Classe → Categoria → Tipo`).
+Taxonomia multinível configurável (`Classe → Tipo`).
 * `id` (INTEGER PRIMARY KEY AUTOINCREMENT)
-* `classe` (VARCHAR(50) NOT NULL): Ex: "Bruto", "Revestimento", "Hidráulica", "Elétrica", "Louças/Metais".
-* `subcategoria` (VARCHAR(50)): Ex: "Piso", "Parede", "Tubulações", "Disjuntores".
-* `tipo` (VARCHAR(50)): Ex: "Porcelanato Retificado", "Argamassa AC-III".
-* `unidade_padrao` (VARCHAR(15)): m², un, saco, barra, rolo, m³.
+* `classe` (VARCHAR(80) NOT NULL): Ex: "Bruto", "Revestimento", "Hidráulica", "Elétrica", "Louças/Metais".
+* `tipo` (VARCHAR(100) NOT NULL): Ex: "Porcelanato Retificado", "Argamassa AC-III".
+* `unidade_padrao` (VARCHAR(30) NOT NULL): m², un, saco, barra, rolo, m³.
+* `fator_embalagem_padrao` (DECIMAL(10,3) DEFAULT 1.000): Cobertura padrão por unidade comercial.
 
 #### Tabela: `material`
 Catálogo unificado de itens técnicos.
@@ -82,25 +91,50 @@ Histórico de coletas e cotações realizadas em lojas físicas ou virtuais.
 
 ---
 
-### 2.2 Módulo de Projetos, Ambientes e Cenários
+### 2.2 Módulo de Clientes, Projetos Macro, Obras, Ambientes e Cenários
 
-#### Tabela: `projeto`
-Obra ou conjunto de frentes de trabalho.
-* `id` (UUID / INTEGER PRIMARY KEY)
-* `nome` (VARCHAR(150) NOT NULL): Ex: "Reforma ICENV 2026".
-* `status` (VARCHAR(30)): "Planejamento", "Em Execução", "Concluído", "Suspenso".
+#### Tabela: `cliente`
+Contratante ou proprietário que agrupa projetos e obras no Cockpit.
+* `id` (VARCHAR(36) PRIMARY KEY)
+* `nome` (VARCHAR(150) NOT NULL): Razão social ou nome do cliente.
+* `tipo` (VARCHAR(50)): "Institucional", "Residencial", "Comercial", "Pessoal".
+* `documento` (VARCHAR(30)): CPF/CNPJ.
+* `contato_nome`, `telefone`, `email`, `cidade`, `observacoes`.
+
+#### Tabela: `projeto_macro`
+Projeto agrupador pertencente a um cliente, capaz de conter múltiplas obras independentes.
+* `id` (VARCHAR(36) PRIMARY KEY)
+* `cliente_id` (FK -> cliente.id)
+* `nome` (VARCHAR(150) NOT NULL): Ex: "Reforma & Expansão Sanitária ICENV 2026".
+* `status` (VARCHAR(30)): "Planejamento", "Em Andamento", "Concluído", "Pausado".
+* `pasta_documentos` (TEXT), `data_inicio` (DATE), `data_previsao_fim` (DATE).
+
+#### Tabela: `projeto` (Obra)
+Cada obra individual dentro de um projeto, com suas próprias características, controles, engenharia, cronograma, orçamento e compras.
+* `id` (UUID / VARCHAR(36) PRIMARY KEY)
+* `cliente_id` (FK -> cliente.id)
+* `projeto_macro_id` (FK -> projeto_macro.id)
+* `codigo_obra` (VARCHAR(30)): Código identificador (ex: "OBRA-01", "OBRA-02").
+* `nome` (VARCHAR(150) NOT NULL): Ex: "1ª Fase: Banheiro Casa Pastoral".
+* `status` (VARCHAR(30)): "Planejamento", "Em Execução", "Concluído", "Pausado".
+* `tipo_obra` (VARCHAR(60)), `endereco_obra` (TEXT), `responsavel_tecnico` (VARCHAR(120)), `mestre_obra` (VARCHAR(120)), `regime_contratacao` (VARCHAR(60)).
+* `area_total_m2` (DECIMAL(10,2)), `contingencia_percent` (DECIMAL(5,2) DEFAULT 10.00).
 * `data_inicio` (DATE): Data oficial de início (ex: 2026-10-13).
 * `data_previsao_fim` (DATE): Prazo estimado (ex: 2026-11-15).
-* `orcamento_teto` (DECIMAL(14,2)): Limite orçamentário aprovado.
+* `orcamento_teto`, `orcamento_mao_obra`, `orcamento_materiais`, `reserva_tecnica` (DECIMAL(14,2)).
+* `observacoes_tecnicas` (TEXT).
 
 #### Tabela: `ambiente`
 Frentes de obra ou cômodos individuais.
-* `id` (UUID / INTEGER PRIMARY KEY)
+* `id` (VARCHAR(36) PRIMARY KEY)
 * `projeto_id` (FK -> projeto.id)
 * `nome` (VARCHAR(100) NOT NULL): Ex: "Banheiro Casa Pastoral", "Banheiro Masculino Igreja".
 * `area_piso` (DECIMAL(10,2)): Área em m² de piso.
 * `area_parede` (DECIMAL(10,2)): Área em m² de paredes revestidas.
 * `perimetro` (DECIMAL(10,2)): Medida linear para rodapés e soleiras.
+* `planta_id` (FK -> planta_projeto.id, opcional)
+* `versao_planta_id` (FK -> versao_planta.id, opcional)
+* `coordenadas_quadrante` (VARCHAR(100)): Localização em eixo/quadrante da prancha.
 
 #### Tabela: `cenario`
 Permite comparações de custo (ex: "Opção Standard" vs "Opção Premium").
@@ -120,6 +154,9 @@ Especificação dos insumos por ambiente e cenário.
 * `qtd_calculada_bruta` (DECIMAL(10,2)): Quantidade com margem de perda.
 * `qtd_embalagem_fechada` (INTEGER): Número de caixas/sacos arredondados para cima.
 * `preco_unitario_estimado` (DECIMAL(12,2)): Preço de referência para o orçamento.
+* `status_item` (VARCHAR(30) DEFAULT 'ativo'): `'ativo'`, `'devolvido'` ou `'substituido'` (itens devolvidos/substituídos são zerados na composição e no preço WBS).
+* `substitui_item_id` (FK -> item_projeto.id, opcional): Vínculo com o item original substituído.
+* `motivo_devolucao` (TEXT, opcional): Justificativa técnica/comercial da devolução ou troca.
 
 ---
 
@@ -136,17 +173,40 @@ Contratos e medições de mão de obra.
 * `status` (VARCHAR(30)): "A Iniciar", "Em Andamento", "Medido", "Concluído".
 
 #### Tabela: `compra`
-Aquisições reais realizadas para a obra.
-* `id` (UUID / INTEGER PRIMARY KEY)
+Aquisições reais realizadas para a obra e documentos fiscais do repositório do cliente.
+* `id` (VARCHAR(36) PRIMARY KEY)
+* `cliente_id` (FK -> cliente.id, opcional): Vínculo global ao repositório do cliente (suporta NFs compartilhadas entre obras).
+* `projeto_macro_id` (FK -> projeto_macro.id, opcional)
+* `projeto_id` (FK -> projeto.id, opcional)
 * `fornecedor_id` (FK -> fornecedor.id)
-* `numero_nf` (VARCHAR(50)): Número da nota fiscal ou cupom.
+* `numero_nf` (VARCHAR(50)): Número da nota fiscal, NFC-e ou pedido.
+* `chave_acesso` (VARCHAR(60), opcional): Chave fiscal de 44 dígitos.
+* `arquivo_hash_sha256` (VARCHAR(64), opcional): Impressão digital para deduplicação no repositório `04. Rep_NFs`.
+* `arquivo_repositorio_path` (TEXT, opcional): Caminho relativo do comprovante PDF/imagem no repositório do cliente.
+* `tipo_documento` (VARCHAR(30) DEFAULT 'compra'): `'compra'` ou `'devolucao_credito'`.
+* `status_fiscal` (VARCHAR(30) DEFAULT 'ativa'): `'ativa'`, `'devolvida_parcial'`, `'devolvida_credito'` ou `'estornada'`.
+* `credito_utilizado` (DECIMAL(12,2) DEFAULT 0.00): Valor abatido nesta compra com créditos em loja.
+* `compra_origem_id` (FK -> compra.id, opcional): Nota original referenciada por uma nota de devolução.
 * `data_compra` (DATE NOT NULL)
 * `valor_total` (DECIMAL(12,2) NOT NULL)
 * `valor_desconto_geral` (DECIMAL(12,2) DEFAULT 0.00): Desconto concedido no balcão.
 * `valor_frete` (DECIMAL(12,2) DEFAULT 0.00)
-* `forma_pagamento` (VARCHAR(30)): "A Vista", "Pix", "Cartao Credito", "Boleto".
+* `forma_pagamento` (VARCHAR(30)): `"A Vista"`, `"Pix"`, `"Cartao Credito"`, `"Boleto"`, `"credito_loja"`.
 * `quantidade_parcelas` (INTEGER DEFAULT 1)
 * `foto_nf_url` (TEXT): Anexo digital do cupom/NF.
+* `observacoes` (TEXT), `criado_em` (TIMESTAMP).
+
+#### Tabela: `nf_alocacao_fase`
+Rateio físico-financeiro de uma NF ou cupom entre uma ou mais obras/fases (`OBRA-01`, `OBRA-02`, etc.).
+* `id` (VARCHAR(36) PRIMARY KEY)
+* `compra_id` (FK -> compra.id ON DELETE CASCADE)
+* `projeto_id` (FK -> projeto.id ON DELETE CASCADE)
+* `ambiente_id` (FK -> ambiente.id, opcional)
+* `criterio_split` (VARCHAR(30) DEFAULT 'unico'): `'unico'`, `'percentual'`, `'valor_manual'`, `'por_item'`.
+* `percentual_alocado` (DECIMAL(6,3) DEFAULT 100.000)
+* `valor_alocado` (DECIMAL(12,2) NOT NULL)
+* `observacoes` (TEXT, opcional)
+* `criado_em` (TIMESTAMP)
 
 #### Tabela: `parcela_pagamento`
 Detalhamento do fluxo de caixa e vencimentos de parcelas.
@@ -159,13 +219,55 @@ Detalhamento do fluxo de caixa e vencimentos de parcelas.
 * `status` (VARCHAR(20)): "Pendente", "Pago", "Atrasado".
 
 #### Tabela: `item_compra`
-Relação de itens contidos em cada compra (fechando o Planejado vs Realizado).
+Relação de itens contidos em cada compra (fechando o Planejado vs Realizado e devoluções por item).
 * `id` (UUID / INTEGER PRIMARY KEY)
 * `compra_id` (FK -> compra.id)
 * `item_projeto_id` (FK -> item_projeto.id, opcional caso seja compra avulsa)
+* `projeto_id` (FK -> projeto.id, opcional): Obra de alocação específica do item quando a NF é compartilhada.
+* `alocacao_id` (FK -> nf_alocacao_fase.id, opcional)
 * `material_id` (FK -> material.id)
+* `descricao_nf` (VARCHAR(255), opcional): Descrição literal impressa no cupom/DANFE.
 * `qtd_comprada` (DECIMAL(10,2) NOT NULL)
 * `preco_unitario_real` (DECIMAL(12,2) NOT NULL)
+* `qtd_devolvida` (DECIMAL(10,2) DEFAULT 0.00)
+* `valor_devolvido` (DECIMAL(12,2) DEFAULT 0.00)
+* `status_item_compra` (VARCHAR(30) DEFAULT 'ativo'): `'ativo'`, `'devolvido_parcial'` ou `'devolvido'`.
+
+#### Tabela: `item_devolucao`
+Detalhamento item a item das devoluções integrais ou parciais vinculadas a uma nota de crédito.
+* `id` (VARCHAR(36) PRIMARY KEY)
+* `compra_devolucao_id` (FK -> compra.id ON DELETE CASCADE)
+* `item_compra_id` (FK -> item_compra.id ON DELETE CASCADE)
+* `projeto_id` (FK -> projeto.id, opcional)
+* `qtd_devolvida` (DECIMAL(10,2) NOT NULL)
+* `valor_unitario_base` (DECIMAL(12,2) NOT NULL)
+* `valor_desconto_proporcional` (DECIMAL(12,2) DEFAULT 0.00)
+* `valor_devolvido_liquido` (DECIMAL(12,2) NOT NULL)
+* `criado_em` (TIMESTAMP)
+
+#### Tabela: `credito_fornecedor`
+Saldo de crédito gerado em loja a partir de devoluções para abatimento em compras futuras no mesmo fornecedor.
+* `id` (VARCHAR(36) PRIMARY KEY)
+* `cliente_id` (FK -> cliente.id, opcional)
+* `fornecedor_id` (FK -> fornecedor.id)
+* `projeto_origem_id` (FK -> projeto.id, opcional)
+* `compra_origem_id` (FK -> compra.id, opcional)
+* `compra_devolucao_id` (FK -> compra.id, opcional)
+* `valor_total` (DECIMAL(12,2) NOT NULL)
+* `valor_utilizado` (DECIMAL(12,2) DEFAULT 0.00)
+* `saldo_disponivel` (DECIMAL(12,2) NOT NULL)
+* `status` (VARCHAR(30) DEFAULT 'disponivel'): `'disponivel'`, `'parcial'`, `'utilizado'`, `'cancelado'`.
+* `observacoes` (TEXT, opcional)
+* `criado_em` (TIMESTAMP)
+
+#### Tabela: `credito_aplicacao`
+Registro de uso de créditos disponíveis no pagamento de novas compras.
+* `id` (VARCHAR(36) PRIMARY KEY)
+* `credito_id` (FK -> credito_fornecedor.id ON DELETE CASCADE)
+* `compra_destino_id` (FK -> compra.id ON DELETE CASCADE)
+* `valor_aplicado` (DECIMAL(12,2) NOT NULL)
+* `data_aplicacao` (DATE)
+* `criado_em` (TIMESTAMP)
 
 ---
 
