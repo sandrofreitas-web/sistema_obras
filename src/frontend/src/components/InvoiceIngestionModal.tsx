@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   X,
   Sparkles,
@@ -17,15 +17,28 @@ import {
   Eye,
   FileCode,
   Check,
+  Split,
 } from 'lucide-react';
-import { Projeto, NotaFiscalExtraida, ItemNotaFiscalExtraido, ItemProjeto, CompraReal } from '../types';
+import {
+  Projeto,
+  NotaFiscalExtraida,
+  ItemNotaFiscalExtraido,
+  ItemProjeto,
+  CompraReal,
+  NfAlocacaoFase,
+  CreditoFornecedor,
+} from '../types';
 import { storageService } from '../services/storageService';
+import { apiService } from '../services/apiService';
+import { getActiveCompositionItems } from '../utils/budgetComposition';
 
 interface InvoiceIngestionModalProps {
   isOpen: boolean;
   onClose: () => void;
   activeProject: Projeto | null;
+  clientProjects?: Projeto[];
   onProjectUpdated: (project: Projeto) => void;
+  onMultiProjectUpdated?: (projects: Projeto[]) => void;
 }
 
 type Step = 'upload' | 'processing' | 'review';
@@ -34,15 +47,10 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
   isOpen,
   onClose,
   activeProject,
+  clientProjects,
   onProjectUpdated,
+  onMultiProjectUpdated,
 }) => {
-  if (!isOpen || !activeProject) return null;
-
-  const projectItemsWbs: ItemProjeto[] =
-    activeProject.cenarios?.find((c) => c.id === activeProject.cenarioAtivoId)?.itens ||
-    activeProject.cenarios?.[0]?.itens ||
-    [];
-
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Estados do fluxo
@@ -71,13 +79,48 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
     confiancaGeral: 0.95,
   });
 
+  const [condicaoPagamento, setCondicaoPagamento] = useState<'a_vista' | 'parcelado'>('parcelado');
   const [parcelas, setParcelas] = useState<number>(1);
+  const [splitMode, setSplitMode] = useState<'unico' | 'percentual' | 'valor_manual' | 'por_item'>('unico');
+  const [splitPctMap, setSplitPctMap] = useState<Record<string, number>>(() =>
+    activeProject ? { [activeProject.id]: 100 } : {}
+  );
+  const [splitValMap, setSplitValMap] = useState<Record<string, number>>({});
+  const [availableCreditos, setAvailableCreditos] = useState<CreditoFornecedor[]>([]);
+  const [selectedCreditoId, setSelectedCreditoId] = useState<string>('');
+  const [valorCreditoAplicar, setValorCreditoAplicar] = useState<string>('');
+
+  useEffect(() => {
+    if (isOpen && activeProject?.clienteId) {
+      void apiService.getCreditosCliente(activeProject.clienteId).then((list) => {
+        setAvailableCreditos(list.filter((c) => c.saldoDisponivel > 0));
+      });
+    } else {
+      setAvailableCreditos([]);
+      setSelectedCreditoId('');
+      setValorCreditoAplicar('');
+    }
+  }, [isOpen, activeProject?.clienteId]);
+
+  if (!isOpen || !activeProject) return null;
+
+  const obrasCliente =
+    clientProjects && clientProjects.length > 0
+      ? clientProjects.filter((p) => !activeProject.clienteId || p.clienteId === activeProject.clienteId)
+      : [activeProject];
+
+  const projectItemsWbs: ItemProjeto[] =
+    activeProject.cenarios?.find((c) => c.id === activeProject.cenarioAtivoId)?.itens ||
+    activeProject.cenarios?.[0]?.itens ||
+    [];
 
   // Lista de itens planejados do cenário ativo para conciliação ("De-Para")
   const currentScenario =
     activeProject.cenarios.find((c) => c.id === activeProject.cenarioAtivoId) ||
     activeProject.cenarios[0];
-  const plannedItems: ItemProjeto[] = currentScenario ? currentScenario.itens : [];
+  const plannedItems: ItemProjeto[] = getActiveCompositionItems(currentScenario?.itens);
+
+  const selectedCredito = availableCreditos.find((c) => c.id === selectedCreditoId) || null;
 
   // Reset do modal
   const handleReset = () => {
@@ -95,7 +138,11 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
       itens: [],
       confiancaGeral: 0.95,
     });
+    setCondicaoPagamento('parcelado');
     setParcelas(1);
+    setSplitMode('unico');
+    setSplitPctMap({ [activeProject.id]: 100 });
+    setSplitValMap({});
   };
 
   // Drag & drop handlers
@@ -179,6 +226,10 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
       if (response && response.ok) {
         setProcessingStatus('Reconciliando itens com a WBS e EAP da obra...');
         const data = await response.json();
+        const formaSug = data.forma_pagamento_sugerida || 'cartao_credito';
+        setCondicaoPagamento(
+          formaSug === 'cartao_credito' || formaSug === 'boleto' ? 'parcelado' : 'a_vista'
+        );
         setExtractedData({
           sucesso: data.sucesso,
           metodoExtracao: data.metodo_extracao,
@@ -320,6 +371,118 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
     });
   };
 
+  // Calcula as alocações finais por fase do cliente antes de persistir
+  const computeFinalAlocacoes = (): {
+    criterio: NfAlocacaoFase['criterioSplit'];
+    alocacoes: NfAlocacaoFase[];
+    error?: string;
+  } => {
+    const total = Math.round((extractedData.valorTotal || 0) * 100) / 100;
+    if (splitMode === 'unico' || obrasCliente.length <= 1) {
+      return {
+        criterio: 'unico',
+        alocacoes: [
+          {
+            projetoId: activeProject.id,
+            projetoNome: activeProject.nome,
+            codigoObra: activeProject.codigoObra,
+            criterioSplit: 'unico',
+            percentualAlocado: 100,
+            valorAlocado: total,
+          },
+        ],
+      };
+    }
+
+    if (splitMode === 'percentual') {
+      const ativos = obrasCliente.filter((o) => (Number(splitPctMap[o.id]) || 0) > 0);
+      const soma = ativos.reduce((acc, o) => acc + (Number(splitPctMap[o.id]) || 0), 0);
+      if (ativos.length === 0 || Math.abs(soma - 100) > 0.1) {
+        return {
+          criterio: 'percentual',
+          alocacoes: [],
+          error: `A soma dos percentuais do split deve fechar em 100% (atual: ${soma.toFixed(1)}%).`,
+        };
+      }
+      let accVal = 0;
+      const alocacoes: NfAlocacaoFase[] = ativos.map((o, idx) => {
+        const pct = Number(splitPctMap[o.id]);
+        const val =
+          idx < ativos.length - 1
+            ? Math.round(total * (pct / 100) * 100) / 100
+            : Math.round((total - accVal) * 100) / 100;
+        accVal += val;
+        return {
+          projetoId: o.id,
+          projetoNome: o.nome,
+          codigoObra: o.codigoObra,
+          criterioSplit: ativos.length === 1 ? 'unico' : 'percentual',
+          percentualAlocado: pct,
+          valorAlocado: val,
+        };
+      });
+      return { criterio: ativos.length === 1 ? 'unico' : 'percentual', alocacoes };
+    }
+
+    if (splitMode === 'valor_manual') {
+      const ativos = obrasCliente.filter((o) => (Number(splitValMap[o.id]) || 0) > 0);
+      const soma = Math.round(ativos.reduce((acc, o) => acc + (Number(splitValMap[o.id]) || 0), 0) * 100) / 100;
+      if (ativos.length === 0 || Math.abs(soma - total) > 0.02) {
+        return {
+          criterio: 'valor_manual',
+          alocacoes: [],
+          error: `A soma dos valores do split (R$ ${soma.toFixed(2)}) deve fechar com o total da NF (R$ ${total.toFixed(2)}).`,
+        };
+      }
+      const alocacoes: NfAlocacaoFase[] = ativos.map((o) => {
+        const val = Math.round(Number(splitValMap[o.id]) * 100) / 100;
+        return {
+          projetoId: o.id,
+          projetoNome: o.nome,
+          codigoObra: o.codigoObra,
+          criterioSplit: ativos.length === 1 ? 'unico' : 'valor_manual',
+          percentualAlocado: total > 0 ? Math.round((val / total) * 1000) / 10 : 0,
+          valorAlocado: val,
+        };
+      });
+      return { criterio: ativos.length === 1 ? 'unico' : 'valor_manual', alocacoes };
+    }
+
+    // por_item
+    const subByPhase: Record<string, number> = {};
+    extractedData.itens.forEach((it) => {
+      const destId = it.projetoIdDestino || activeProject.id;
+      subByPhase[destId] = (subByPhase[destId] || 0) + Number(it.valorTotal || 0);
+    });
+    const entries = Object.entries(subByPhase).filter(([, v]) => v > 0);
+    const somaItens = entries.reduce((acc, [, v]) => acc + v, 0);
+    if (entries.length === 0 || somaItens <= 0) {
+      return {
+        criterio: 'por_item',
+        alocacoes: [],
+        error: 'Informe valores válidos nos itens para calcular o split por item.',
+      };
+    }
+    let accVal = 0;
+    const alocacoes: NfAlocacaoFase[] = entries.map(([pid, sub], idx) => {
+      const obra = obrasCliente.find((o) => o.id === pid);
+      const val =
+        idx < entries.length - 1
+          ? Math.round(total * (sub / somaItens) * 100) / 100
+          : Math.round((total - accVal) * 100) / 100;
+      accVal += val;
+      return {
+        projetoId: pid,
+        projetoNome: obra?.nome || pid,
+        codigoObra: obra?.codigoObra,
+        criterioSplit: entries.length === 1 ? 'unico' : 'por_item',
+        percentualAlocado: total > 0 ? Math.round((val / total) * 1000) / 10 : 0,
+        valorAlocado: val,
+      };
+    });
+    return { criterio: entries.length === 1 ? 'unico' : 'por_item', alocacoes };
+  };
+
   // Confirmação final e persistência
   const handleConfirmPurchase = async () => {
     if (!extractedData.fornecedorNome || extractedData.valorTotal <= 0) {
@@ -327,11 +490,28 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
       return;
     }
 
+    const splitResult = computeFinalAlocacoes();
+    if (splitResult.error) {
+      alert(splitResult.error);
+      return;
+    }
+    const { criterio, alocacoes } = splitResult;
+    const isSplit = alocacoes.length > 1;
+    const creditoAbatido = selectedCredito
+      ? Math.min(
+          extractedData.valorTotal,
+          selectedCredito.saldoDisponivel,
+          Math.max(0, parseFloat(valorCreditoAplicar || '0') || selectedCredito.saldoDisponivel)
+        )
+      : 0;
+    let backendCompraId: string | null = null;
+
     // 1. Tenta sincronizar com o backend
     const confirmUrls = [
+      '/api/v2/financeiro/compras/confirm-nf',
       '/api/financeiro/compras/confirm-nf',
-      `${window.location.protocol}//${window.location.hostname}:8080/api/financeiro/compras/confirm-nf`,
-      'http://localhost:8080/api/financeiro/compras/confirm-nf',
+      `${window.location.protocol}//${window.location.hostname}:8080/api/v2/financeiro/compras/confirm-nf`,
+      'http://localhost:8080/api/v2/financeiro/compras/confirm-nf',
     ];
     for (const cUrl of confirmUrls) {
       try {
@@ -339,49 +519,95 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            cliente_id: activeProject.clienteId || null,
+            projeto_macro_id: activeProject.projetoMacroId || null,
             projeto_id: activeProject.id,
             fornecedor_nome: extractedData.fornecedorNome,
             cnpj: extractedData.cnpj,
             numero_nf: extractedData.numeroNf,
+            chave_acesso: extractedData.chaveAcesso || null,
             data_compra: extractedData.dataCompra,
             valor_total: extractedData.valorTotal,
             valor_frete: extractedData.valorFrete || 0,
             valor_desconto_geral: extractedData.valorDesconto || 0,
             forma_pagamento: extractedData.formaPagamentoSugerida,
-            quantidade_parcelas: parcelas,
+            condicao_pagamento: condicaoPagamento,
+            quantidade_parcelas: condicaoPagamento === 'a_vista' ? 1 : Math.max(1, parcelas),
             observacoes: extractedData.observacoes,
-            itens: extractedData.itens,
+            criterio_split: criterio,
+            credito_id: selectedCreditoId || null,
+            valor_credito_aplicar: creditoAbatido > 0 ? creditoAbatido : null,
+            alocacoes: alocacoes.map((a) => ({
+              projeto_id: a.projetoId,
+              valor_alocado: a.valorAlocado,
+              percentual_alocado: a.percentualAlocado,
+            })),
+            itens: extractedData.itens.map((it) => ({
+              ...it,
+              projeto_id_destino: it.projetoIdDestino || activeProject.id,
+            })),
           }),
         });
-        if (res.ok) break;
+        if (res.ok) {
+          const json = await res.json();
+          backendCompraId = json.compra_id || null;
+          break;
+        }
       } catch {
         // Tenta próxima URL
       }
     }
 
-    // 2. Persistência local garantida no storageService
-    const novaCompra: Omit<CompraReal, 'id'> = {
-      projetoId: activeProject.id,
-      descricao: `NF ${extractedData.numeroNf || 'S/N'} • ${extractedData.fornecedorNome} (${extractedData.itens.length} itens)`,
-      categoria: extractedData.itens[0]?.categoriaSugerida || 'Materiais',
-      fornecedorLoja: extractedData.fornecedorNome,
-      data: extractedData.dataCompra,
-      quantidade: extractedData.itens.reduce((acc, it) => acc + (it.quantidade || 1), 0),
-      unidade: 'un',
-      valorUnitario: extractedData.valorTotal,
-      valorTotal: extractedData.valorTotal,
-      valorPlanejado: extractedData.valorTotal,
-      numeroNotaFiscal: extractedData.numeroNf || undefined,
-      formaPagamento: extractedData.formaPagamentoSugerida,
-      status: 'pago',
-      observacoes: extractedData.observacoes,
-      chaveAcesso: extractedData.chaveAcesso,
-      valorFrete: extractedData.valorFrete,
-      valorDesconto: extractedData.valorDesconto,
-      itensFaturados: extractedData.itens,
-    };
+    // 2. Persistência local garantida no storageService (para todas as fases alocadas)
+    const sharedCompraId = backendCompraId || `compra-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const updatedList: Projeto[] = [];
 
-    const updatedProject = storageService.addRealPurchase(activeProject.id, novaCompra);
+    for (const al of alocacoes) {
+      const targetProj = storageService.getProjects().find((p) => p.id === al.projetoId);
+      if (!targetProj) continue;
+
+      const novaCompraAlocada: CompraReal = {
+        id: sharedCompraId,
+        clienteId: targetProj.clienteId,
+        projetoId: al.projetoId,
+        descricao: `NF ${extractedData.numeroNf || 'S/N'} • ${extractedData.fornecedorNome} (${extractedData.itens.length} itens)`,
+        categoria: extractedData.itens[0]?.categoriaSugerida || 'Materiais',
+        fornecedorLoja: extractedData.fornecedorNome,
+        data: extractedData.dataCompra,
+        quantidade: extractedData.itens.reduce((acc, it) => acc + (it.quantidade || 1), 0),
+        unidade: 'un',
+        valorUnitario: al.valorAlocado,
+        valorTotal: al.valorAlocado,
+        valorTotalNf: extractedData.valorTotal,
+        creditoUtilizado: creditoAbatido,
+        valorAlocado: al.valorAlocado,
+        percentualAlocado: al.percentualAlocado,
+        fatorRateio: extractedData.valorTotal > 0 ? al.valorAlocado / extractedData.valorTotal : 1,
+        isSplit,
+        alocacoes,
+        valorPlanejado: al.valorAlocado,
+        numeroNotaFiscal: extractedData.numeroNf || undefined,
+        formaPagamento: extractedData.formaPagamentoSugerida,
+        condicaoPagamento,
+        quantidadeParcelas: condicaoPagamento === 'a_vista' ? 1 : Math.max(1, parcelas),
+        status: 'pago',
+        observacoes: extractedData.observacoes,
+        chaveAcesso: extractedData.chaveAcesso,
+        valorFrete: extractedData.valorFrete,
+        valorDesconto: extractedData.valorDesconto,
+        itensFaturados: extractedData.itens,
+      };
+
+      const projComCompra: Projeto = {
+        ...targetProj,
+        compras: [novaCompraAlocada, ...(targetProj.compras || []).filter((c) => c.id !== sharedCompraId)],
+        atualizadoEm: new Date().toISOString(),
+      };
+      storageService.saveProject(projComCompra);
+      updatedList.push(projComCompra);
+    }
+
+    const updatedProject = updatedList.find((p) => p.id === activeProject.id) || storageService.getActiveProject();
 
     if (updatedProject) {
       // Mapa dos itens faturados que foram vinculados a itens existentes na WBS
@@ -447,6 +673,9 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
       const finalProject = { ...updatedProject, cenarios: updatedCenarios };
       storageService.saveProject(finalProject);
       onProjectUpdated(finalProject);
+    }
+    if (onMultiProjectUpdated && updatedList.length > 0) {
+      onMultiProjectUpdated(updatedList);
     }
 
     handleReset();
@@ -656,20 +885,32 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
                 {/* Forma de Pagamento */}
                 <div>
                   <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1 font-mono">
-                    Forma de Pagamento
+                    Meio de Pagamento
                   </label>
                   <select
                     value={extractedData.formaPagamentoSugerida}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const novaForma = e.target.value as CompraReal['formaPagamento'];
                       setExtractedData({
                         ...extractedData,
-                        formaPagamentoSugerida: e.target.value as any,
-                      })
-                    }
+                        formaPagamentoSugerida: novaForma,
+                      });
+                      if (
+                        novaForma === 'pix' ||
+                        novaForma === 'dinheiro' ||
+                        novaForma === 'cartao_debito' ||
+                        novaForma === 'transferencia'
+                      ) {
+                        setCondicaoPagamento('a_vista');
+                        setParcelas(1);
+                      } else {
+                        setCondicaoPagamento('parcelado');
+                      }
+                    }}
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400"
                   >
                     <option value="cartao_credito">Cartão de Crédito</option>
-                    <option value="pix">PIX (À Vista)</option>
+                    <option value="pix">PIX</option>
                     <option value="cartao_debito">Cartão de Débito</option>
                     <option value="boleto">Boleto Bancário</option>
                     <option value="transferencia">Transferência</option>
@@ -677,24 +918,48 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
                   </select>
                 </div>
 
-                {/* Parcelas */}
+                {/* Condição / Parcelas */}
                 <div>
                   <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1 font-mono">
-                    Parcelamento
+                    Condição (À vista / n vezes)
                   </label>
-                  <select
-                    value={parcelas}
-                    onChange={(e) => setParcelas(Number(e.target.value))}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400"
-                  >
-                    <option value={1}>1x (À Vista)</option>
-                    <option value={2}>2x</option>
-                    <option value={3}>3x</option>
-                    <option value={4}>4x</option>
-                    <option value={5}>5x</option>
-                    <option value={6}>6x</option>
-                    <option value={10}>10x</option>
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={condicaoPagamento === 'a_vista' ? 'a_vista' : String(parcelas)}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === 'a_vista') {
+                          setCondicaoPagamento('a_vista');
+                          setParcelas(1);
+                        } else {
+                          setCondicaoPagamento('parcelado');
+                          setParcelas(Math.max(1, parseInt(v, 10) || 1));
+                        }
+                      }}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400"
+                    >
+                      <option value="a_vista">À vista</option>
+                      <option value="1">Em 1x (30d)</option>
+                      {[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => (
+                        <option key={n} value={String(n)}>
+                          Em {n}x
+                        </option>
+                      ))}
+                    </select>
+                    {condicaoPagamento === 'parcelado' && (
+                      <input
+                        type="number"
+                        min={1}
+                        max={60}
+                        value={parcelas}
+                        onChange={(e) =>
+                          setParcelas(Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 1)))
+                        }
+                        title="Número de vezes"
+                        className="w-14 bg-slate-900 border border-amber-400/50 rounded-lg px-1.5 py-1.5 text-xs font-mono text-amber-300 text-center outline-none"
+                      />
+                    )}
+                  </div>
                 </div>
 
                 {/* Valor Total da Nota */}
@@ -713,6 +978,166 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Abatimento com Crédito em Loja */}
+              {availableCreditos.length > 0 && (
+                <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                      <CreditCard className="w-4 h-4" />
+                      Abater Crédito em Loja Disponível (Substituição)
+                    </span>
+                    {selectedCredito && (
+                      <span className="text-[11px] font-mono text-emerald-300">
+                        Desembolso líquido: R${' '}
+                        {Math.max(
+                          0,
+                          extractedData.valorTotal -
+                            (parseFloat(valorCreditoAplicar || '0') || 0)
+                        ).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <select
+                      value={selectedCreditoId}
+                      onChange={(e) => {
+                        const cid = e.target.value;
+                        setSelectedCreditoId(cid);
+                        const cred = availableCreditos.find((c) => c.id === cid);
+                        if (cred) {
+                          const cap = Math.min(extractedData.valorTotal, cred.saldoDisponivel);
+                          setValorCreditoAplicar(cap.toFixed(2));
+                        } else {
+                          setValorCreditoAplicar('');
+                        }
+                      }}
+                      className="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    >
+                      <option value="">-- Não usar crédito em loja --</option>
+                      {availableCreditos.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.fornecedorNome} (Doc {c.numeroNfOrigem || c.id}) — Saldo R$ {c.saldoDisponivel.toFixed(2)}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedCredito && (
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max={selectedCredito.saldoDisponivel}
+                        value={valorCreditoAplicar}
+                        onChange={(e) => setValorCreditoAplicar(e.target.value)}
+                        placeholder="Valor abatido"
+                        className="bg-slate-900 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-300 outline-none"
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Alocação / Split entre Fases do Mesmo Cliente */}
+              {obrasCliente.length > 1 && (
+                <div className="bg-slate-900/50 border border-slate-800 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Split className="w-4 h-4 text-amber-400" />
+                      <span className="text-xs font-bold text-white">
+                        Alocação entre Fases do Cliente
+                      </span>
+                    </div>
+                    <div className="inline-flex bg-slate-950 p-1 rounded-lg border border-slate-800 gap-1">
+                      {[
+                        { id: 'unico', label: '100% Obra Ativa' },
+                        { id: 'percentual', label: 'Split %' },
+                        { id: 'valor_manual', label: 'Split R$' },
+                        { id: 'por_item', label: 'Por Item' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            const nextMode = opt.id as any;
+                            setSplitMode(nextMode);
+                            if (nextMode === 'valor_manual' && Object.keys(splitValMap).length === 0) {
+                              const init: Record<string, number> = {};
+                              obrasCliente.forEach((o) => {
+                                init[o.id] = o.id === activeProject.id ? extractedData.valorTotal : 0;
+                              });
+                              setSplitValMap(init);
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all ${
+                            splitMode === opt.id
+                              ? 'bg-amber-400 text-slate-950'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(splitMode === 'percentual' || splitMode === 'valor_manual') && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {obrasCliente.map((obra) => (
+                        <div
+                          key={obra.id}
+                          className="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 text-xs"
+                        >
+                          <span className="text-slate-200 truncate font-semibold" title={obra.nome}>
+                            {obra.codigoObra ? `[${obra.codigoObra}] ` : ''}{obra.nome}
+                          </span>
+                          {splitMode === 'percentual' ? (
+                            <div className="flex items-center gap-1 flex-shrink-0">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step="0.1"
+                                value={splitPctMap[obra.id] ?? 0}
+                                onChange={(e) =>
+                                  setSplitPctMap({
+                                    ...splitPctMap,
+                                    [obra.id]: parseFloat(e.target.value) || 0,
+                                  })
+                                }
+                                className="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-right font-mono text-amber-300"
+                              />
+                              <span className="font-mono text-slate-400">%</span>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1 flex-shrink-0">
+                              <span className="font-mono text-slate-400">R$</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={splitValMap[obra.id] ?? 0}
+                                onChange={(e) =>
+                                  setSplitValMap({
+                                    ...splitValMap,
+                                    [obra.id]: parseFloat(e.target.value) || 0,
+                                  })
+                                }
+                                className="w-24 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-right font-mono text-amber-300"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {splitMode === 'por_item' && (
+                    <p className="text-[11px] text-amber-300 font-mono">
+                      Selecione a "Fase Destino" diretamente em cada item da tabela abaixo; frete e desconto serão rateados proporcionalmente.
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Tabela de Itens Faturados com De-Para WBS */}
               <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-900/50">
@@ -741,6 +1166,9 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
                         <th className="py-2 px-2 text-center w-14">Un</th>
                         <th className="py-2 px-3 text-right w-24">V. Unit</th>
                         <th className="py-2 px-3 text-right w-28">Total</th>
+                        {splitMode === 'por_item' && obrasCliente.length > 1 && (
+                          <th className="py-2 px-3 w-44">Fase Destino</th>
+                        )}
                         <th className="py-2 px-3 w-52">Vínculo WBS (De-Para)</th>
                         <th className="py-2 px-2 text-center w-10"></th>
                       </tr>
@@ -785,6 +1213,23 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
                           <td className="py-2 px-3 text-right font-mono font-bold text-amber-400 tabular-nums">
                             R$ {it.valorTotal.toFixed(2)}
                           </td>
+                          {splitMode === 'por_item' && obrasCliente.length > 1 && (
+                            <td className="py-2 px-3">
+                              <select
+                                value={it.projetoIdDestino || activeProject.id}
+                                onChange={(e) =>
+                                  handleItemChange(idx, 'projetoIdDestino', e.target.value)
+                                }
+                                className="w-full bg-slate-800 border border-amber-400/40 rounded px-2 py-1 text-[11px] text-amber-200 outline-none focus:border-amber-400"
+                              >
+                                {obrasCliente.map((o) => (
+                                  <option key={o.id} value={o.id}>
+                                    {o.codigoObra ? `[${o.codigoObra}] ` : ''}{o.nome}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          )}
                           <td className="py-2 px-3">
                             <select
                               value={it.itemProjetoIdSugerido || ''}

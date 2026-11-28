@@ -29,10 +29,17 @@ import {
   Check,
   X,
   FileText,
-  Eye
+  Eye,
+  RotateCcw
 } from 'lucide-react';
 import { Projeto, ItemProjeto, Material, TaxonomiaClasse } from '../types';
 import { storageService } from '../services/storageService';
+import { apiService } from '../services/apiService';
+import {
+  getActiveCompositionItems,
+  isItemActiveInComposition,
+  getItemEffectiveTotal,
+} from '../utils/budgetComposition';
 import { ProjectItemModal } from './ProjectItemModal';
 import { WbsItemInspector } from './WbsItemInspector';
 
@@ -102,7 +109,10 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
   const currentScenario =
     project.cenarios.find((c) => c.id === project.cenarioAtivoId) || project.cenarios[0];
 
-  const items = currentScenario?.itens || [];
+  const rawItems = currentScenario?.itens || [];
+  const items = useMemo(() => getActiveCompositionItems(rawItems), [rawItems]);
+  const returnedCount = rawItems.length - items.length;
+  const [showReturnedHistory, setShowReturnedHistory] = useState(false);
 
   // Sub-aba ativa dentro da visão de Orçamento
   const [subTab, setSubTab] = useState<'wbs' | 'proposta' | 'compras'>('wbs');
@@ -153,9 +163,9 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
     }));
   };
 
-  // Financial calculations
+  // Financial calculations (apenas itens ativos entram na composição e preço)
   const rawTotalActive = useMemo(() => {
-    return items.reduce((acc, item) => acc + item.precoTotal, 0);
+    return items.reduce((acc, item) => acc + getItemEffectiveTotal(item), 0);
   }, [items]);
 
   const contingencyPercent = project.contingenciaPercent ?? 10;
@@ -166,7 +176,8 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
 
   // Filter items according to search and filters
   const filteredItems = useMemo(() => {
-    return items.filter((item) => {
+    const baseList = showReturnedHistory ? rawItems : items;
+    return baseList.filter((item) => {
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         const matchesName = item.materialNome.toLowerCase().includes(q);
@@ -199,7 +210,17 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
 
       return true;
     });
-  }, [items, searchTerm, selectedGroupFilter, selectedAmbienteFilter, selectedLojaFilter, selectedStatusFilter, project.ambientes]);
+  }, [
+    showReturnedHistory,
+    rawItems,
+    items,
+    searchTerm,
+    selectedGroupFilter,
+    selectedAmbienteFilter,
+    selectedLojaFilter,
+    selectedStatusFilter,
+    project.ambientes,
+  ]);
 
   // Estrutura Analítica WBS (Nível 1: Macro-Etapas / Classes)
   const wbsEtapasData = useMemo(() => {
@@ -229,7 +250,7 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
         };
       }
       map[cName].itens.push(item);
-      map[cName].subtotal += item.precoTotal;
+      map[cName].subtotal += getItemEffectiveTotal(item);
     });
 
     return Object.values(map).sort((a, b) => {
@@ -266,7 +287,7 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
         };
       }
       map[ambId].itens.push(item);
-      map[ambId].subtotal += item.precoTotal;
+      map[ambId].subtotal += getItemEffectiveTotal(item);
     });
 
     return Object.values(map).filter((a) => a.itens.length > 0 || selectedAmbienteFilter === a.id);
@@ -319,6 +340,55 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
     if (selectedInspectorItem && selectedInspectorItem.id === itemId) {
       setSelectedInspectorItem({ ...selectedInspectorItem, comprado: !currentStatus });
     }
+  };
+
+  const handleToggleItemStatus = (
+    targetItem: ItemProjeto,
+    nextStatus: 'ativo' | 'devolvido' | 'substituido',
+    motivo?: string
+  ) => {
+    if (!currentScenario) return;
+    const itemId = targetItem.id;
+
+    const updatedItens = currentScenario.itens.map((it) => {
+      if (it.id === itemId) {
+        return {
+          ...it,
+          statusItem: nextStatus,
+          motivoDevolucao: nextStatus === 'ativo' ? undefined : motivo || it.motivoDevolucao,
+        };
+      }
+      return it;
+    });
+
+    const updatedCenarios = project.cenarios.map((cen) => {
+      if (cen.id === currentScenario.id) {
+        return { ...cen, itens: updatedItens };
+      }
+      return cen;
+    });
+
+    const updatedProject: Projeto = {
+      ...project,
+      cenarios: updatedCenarios,
+      atualizadoEm: new Date().toISOString(),
+    };
+
+    storageService.saveProject(updatedProject);
+    onProjectUpdated(updatedProject);
+
+    if (selectedInspectorItem && selectedInspectorItem.id === itemId) {
+      setSelectedInspectorItem({
+        ...selectedInspectorItem,
+        statusItem: nextStatus,
+        motivoDevolucao: nextStatus === 'ativo' ? undefined : motivo || selectedInspectorItem.motivoDevolucao,
+      });
+    }
+
+    void apiService.updateItemProjetoStatus(project.id, itemId, {
+      statusItem: nextStatus,
+      motivoDevolucao: motivo,
+    });
   };
 
   const handleOpenAddItem = (
@@ -491,10 +561,10 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
         '',
       ]);
 
-      etapa.itens.forEach((it, subIdx) => {
+      etapa.itens.filter(isItemActiveInComposition).forEach((it, subIdx) => {
         const room = project.ambientes.find((a) => a.id === it.ambienteId)?.nome || 'Geral';
         const precoUnitVenda = it.precoUnitario * (1 + contingencyPercent / 100);
-        const precoTotVenda = it.precoTotal * (1 + contingencyPercent / 100);
+        const precoTotVenda = getItemEffectiveTotal(it) * (1 + contingencyPercent / 100);
 
         rows.push([
           `${macroIndex}.${subIdx + 1}`,
@@ -507,7 +577,7 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
           String(it.quantidadeComPerda),
           it.unidade,
           it.precoUnitario.toFixed(2),
-          it.precoTotal.toFixed(2),
+          getItemEffectiveTotal(it).toFixed(2),
           `${contingencyPercent}%`,
           precoUnitVenda.toFixed(2),
           precoTotVenda.toFixed(2),
@@ -697,6 +767,24 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
             <option value="planejado">Apenas Planejados</option>
             <option value="comprado">Apenas Comprados</option>
           </select>
+
+          {(returnedCount > 0 || showReturnedHistory) && (
+            <button
+              type="button"
+              onClick={() => setShowReturnedHistory((v) => !v)}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors flex-shrink-0 ${
+                showReturnedHistory
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                  : 'bg-[#0d121e] text-slate-400 border-slate-800 hover:text-rose-300 hover:border-rose-500/30'
+              }`}
+              title="Mostrar/ocultar materiais devolvidos ou substituídos (valor R$ 0,00)"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>
+                {showReturnedHistory ? 'Ocultar Devolvidos' : `Devolvidos (${returnedCount})`}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Direita: Totalizadores de itens, Exportar CSV e Expandir/Recolher */}
@@ -767,6 +855,8 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
                 ) : (
                   filteredItems.map((item, idx) => {
                     const isSelected = selectedInspectorItem?.id === item.id;
+                    const isActiveComp = isItemActiveInComposition(item);
+                    const effectiveTotal = getItemEffectiveTotal(item);
                     const roomName = project.ambientes.find((a) => a.id === item.ambienteId)?.nome || 'Geral';
                     return (
                       <tr
@@ -776,7 +866,9 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
                           setSelectedItemCode(String(idx + 1));
                         }}
                         className={`cursor-pointer transition-colors group ${
-                          isSelected
+                          !isActiveComp
+                            ? 'bg-rose-950/15 hover:bg-rose-950/25 text-slate-500 opacity-75'
+                            : isSelected
                             ? 'bg-amber-500/15 border-y border-amber-500/40 text-white'
                             : idx % 2 === 0
                             ? 'bg-[#0a0f1d] hover:bg-[#121a2f] text-slate-300'
@@ -788,9 +880,22 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="flex flex-col min-w-0">
-                            <span className="font-semibold text-slate-100 group-hover:text-amber-300 transition-colors">
-                              {item.materialNome}
-                            </span>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className={`font-semibold transition-colors ${
+                                  !isActiveComp
+                                    ? 'line-through text-slate-400'
+                                    : 'text-slate-100 group-hover:text-amber-300'
+                                }`}
+                              >
+                                {item.materialNome}
+                              </span>
+                              {!isActiveComp && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[9px] font-bold uppercase tracking-wider text-rose-300">
+                                  {item.statusItem === 'substituido' ? 'Substituído' : 'Devolvido'}
+                                </span>
+                              )}
+                            </div>
                             <div className="flex items-center gap-2 text-[10px] text-slate-400 mt-0.5 font-mono">
                               {item.fabricante && (
                                 <span className="text-amber-400/90 font-medium">Fab: {item.fabricante}</span>
@@ -832,8 +937,12 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
                           R$ {formatNumberBR(item.precoUnitario)}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-emerald-400">
-                          R$ {formatNumberBR(item.precoTotal)}
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums ${
+                            isActiveComp ? 'text-emerald-400' : 'text-rose-400/80 line-through'
+                          }`}
+                        >
+                          R$ {formatNumberBR(effectiveTotal)}
                         </td>
                         <td className="py-2.5 px-3 text-center">
                           <button
@@ -1130,10 +1239,12 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
                         section.itens.map((item, itemIdx) => {
                           const itemCode = `${sIdx + 1}.${itemIdx + 1}`;
                           const isSelected = selectedInspectorItem?.id === item.id;
+                          const isActiveComp = isItemActiveInComposition(item);
+                          const effectiveTotal = getItemEffectiveTotal(item);
                           const roomName =
                             project.ambientes.find((a) => a.id === item.ambienteId)?.nome || 'Geral';
                           const precoUnitVenda = item.precoUnitario * (1 + contingencyPercent / 100);
-                          const precoTotVenda = item.precoTotal * (1 + contingencyPercent / 100);
+                          const precoTotVenda = effectiveTotal * (1 + contingencyPercent / 100);
 
                           return (
                             <tr
@@ -1143,7 +1254,9 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
                                 setSelectedItemCode(itemCode);
                               }}
                               className={`cursor-pointer transition-colors group ${
-                                isSelected
+                                !isActiveComp
+                                  ? 'bg-rose-950/15 hover:bg-rose-950/25 text-slate-500 opacity-75'
+                                  : isSelected
                                   ? 'bg-sky-500/15 border-y border-sky-500/40 text-white'
                                   : 'hover:bg-slate-800/40 text-slate-300'
                               }`}
@@ -1156,9 +1269,22 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
                               {/* Descrição do Insumo / Fabricante */}
                               <td className="py-2 px-3">
                                 <div className="flex flex-col min-w-0">
-                                  <span className="font-semibold text-slate-100 group-hover:text-sky-300 transition-colors">
-                                    {item.materialNome}
-                                  </span>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span
+                                      className={`font-semibold transition-colors ${
+                                        !isActiveComp
+                                          ? 'line-through text-slate-400'
+                                          : 'text-slate-100 group-hover:text-sky-300'
+                                      }`}
+                                    >
+                                      {item.materialNome}
+                                    </span>
+                                    {!isActiveComp && (
+                                      <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[9px] font-bold uppercase tracking-wider text-rose-300">
+                                        {item.statusItem === 'substituido' ? 'Substituído' : 'Devolvido'}
+                                      </span>
+                                    )}
+                                  </div>
                                   <div className="flex items-center gap-2 text-[10px] text-slate-400 mt-0.5 font-mono">
                                     {item.fabricante && (
                                       <span className="text-amber-400/90 font-medium">
@@ -1195,8 +1321,12 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
                               </td>
 
                               {/* Custo Total */}
-                              <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-100">
-                                {formatNumberBR(item.precoTotal)}
+                              <td
+                                className={`py-2 px-3 text-right font-mono tabular-nums font-semibold ${
+                                  isActiveComp ? 'text-slate-100' : 'text-rose-400/80 line-through'
+                                }`}
+                              >
+                                {formatNumberBR(effectiveTotal)}
                               </td>
 
                               {/* BDI % */}
@@ -1210,7 +1340,11 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
                               </td>
 
                               {/* Preço Total Venda */}
-                              <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-sky-400">
+                              <td
+                                className={`py-2 px-3 text-right font-mono tabular-nums font-bold ${
+                                  isActiveComp ? 'text-sky-400' : 'text-rose-400/80 line-through'
+                                }`}
+                              >
                                 {formatNumberBR(precoTotVenda)}
                               </td>
 
@@ -1317,6 +1451,7 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({
             bdiPercent={contingencyPercent}
             onClose={() => setSelectedInspectorItem(null)}
             onToggleComprado={handleToggleItemComprado}
+            onToggleStatusItem={handleToggleItemStatus}
             onEditItem={(it) => {
               handleOpenEditItem(it);
             }}

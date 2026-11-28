@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   TrendingUp,
   Receipt,
@@ -11,14 +11,32 @@ import {
   Percent,
   CheckCircle2,
   Sparkles,
+  Split,
+  RotateCcw,
+  ChevronDown,
+  ChevronRight,
+  Package,
 } from 'lucide-react';
 import { Projeto, CompraReal } from '../types';
+import { PaymentConditionControl } from './PaymentConditionControl';
+import { NfItensExpandPanel } from './NfItensExpandPanel';
+import {
+  buildCronogramaDesembolso,
+  CondicaoPagamento,
+  getCompraSignedValue,
+  getCompraDesembolsoLiquido,
+} from '../utils/paymentSchedule';
+import { getActiveCompositionItems, getItemEffectiveTotal } from '../utils/budgetComposition';
+import { apiService } from '../services/apiService';
 
 interface ExecutionScreenProps {
   project: Projeto | null;
+  obras?: Projeto[];
   onOpenRegisterPurchase: () => void;
   onOpenIngestNF: () => void;
   onProjectUpdated: (project: Projeto) => void;
+  onOpenSplitModal?: (compra: CompraReal) => void;
+  onOpenDevolucaoModal?: (compra: CompraReal, itemCompraId?: string) => void;
 }
 
 // Helpers de formatação no padrão brasileiro (pt-BR)
@@ -40,21 +58,30 @@ const formatNumberBR = (val: number): string => {
 
 export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
   project,
+  obras = [],
   onOpenRegisterPurchase,
   onOpenIngestNF,
+  onProjectUpdated,
+  onOpenSplitModal,
+  onOpenDevolucaoModal,
 }) => {
+  const [expandedCompraIds, setExpandedCompraIds] = useState<Record<string, boolean>>({});
+  const toggleExpandCompra = (id: string) =>
+    setExpandedCompraIds((prev) => ({ ...prev, [id]: !prev[id] }));
+
   if (!project) return null;
 
   const currentScenario =
     project.cenarios.find((c) => c.id === project.cenarioAtivoId) || project.cenarios[0];
 
-  const plannedTotal = (currentScenario?.itens || []).reduce((acc, i) => acc + i.precoTotal, 0);
+  const activeWbsItems = getActiveCompositionItems(currentScenario?.itens);
+  const plannedTotal = activeWbsItems.reduce((acc, i) => acc + getItemEffectiveTotal(i), 0);
   const contingencyMargin = (plannedTotal * (project.contingenciaPercent ?? 10)) / 100;
   const totalPlannedWithMargin = plannedTotal + contingencyMargin;
 
-  // Real purchases
+  // Real purchases (subtrai notas de devolução / crédito)
   const purchases = project.compras || [];
-  const realTotalSpent = purchases.reduce((acc, p) => acc + p.valorTotal, 0);
+  const realTotalSpent = purchases.reduce((acc, p) => acc + getCompraSignedValue(p), 0);
 
   // Indicators
   const executedPercent = totalPlannedWithMargin > 0 ? (realTotalSpent / totalPlannedWithMargin) * 100 : 0;
@@ -66,17 +93,17 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
   const categoryComparison = useMemo(() => {
     const map: Record<string, { planned: number; actual: number }> = {};
 
-    // Planned by category
-    (currentScenario?.itens || []).forEach((item) => {
+    // Planned by category (somente composição ativa)
+    activeWbsItems.forEach((item) => {
       if (!map[item.classe]) map[item.classe] = { planned: 0, actual: 0 };
-      map[item.classe].planned += item.precoTotal;
+      map[item.classe].planned += getItemEffectiveTotal(item);
     });
 
-    // Actual by category
+    // Actual by category (com sinal para devoluções)
     purchases.forEach((p) => {
       const cat = p.categoria || 'Geral';
       if (!map[cat]) map[cat] = { planned: 0, actual: 0 };
-      map[cat].actual += p.valorTotal;
+      map[cat].actual += getCompraSignedValue(p);
     });
 
     return Object.entries(map).map(([categoria, vals]) => {
@@ -99,6 +126,34 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
   const sortedPurchases = useMemo(() => {
     return [...purchases].sort((a, b) => new Date(b.data).getTime() - new Date(a.data).getTime());
   }, [purchases]);
+
+  const cronogramaDesembolso = useMemo(() => buildCronogramaDesembolso(purchases), [purchases]);
+
+  const handlePaymentUpdate = (
+    compraId: string,
+    updates: {
+      formaPagamento: CompraReal['formaPagamento'];
+      condicaoPagamento: CondicaoPagamento;
+      quantidadeParcelas: number;
+    }
+  ) => {
+    const updatedCompras = (project.compras || []).map((c) =>
+      c.id === compraId
+        ? {
+            ...c,
+            formaPagamento: updates.formaPagamento,
+            condicaoPagamento: updates.condicaoPagamento,
+            quantidadeParcelas: updates.quantidadeParcelas,
+          }
+        : c
+    );
+    onProjectUpdated({
+      ...project,
+      compras: updatedCompras,
+      atualizadoEm: new Date().toISOString(),
+    });
+    void apiService.updateCompraPagamento(compraId, updates);
+  };
 
   return (
     <div className="space-y-4 pb-20">
@@ -320,15 +375,35 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
                   <th className="py-2.5 px-3 text-right min-w-[80px]">Qtd</th>
                   <th className="py-2.5 px-3 text-right min-w-[90px]">Preço Unit.</th>
                   <th className="py-2.5 px-3 text-right min-w-[100px]">Total Pago</th>
-                  <th className="py-2.5 px-3 text-center min-w-[110px]">Pagamento</th>
+                  <th className="py-2.5 px-3 text-center min-w-[210px]">Pagamento (À vista / n vezes)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70 font-sans">
-                {sortedPurchases.map((compra) => (
-                  <tr key={compra.id} className="hover:bg-slate-800/40 transition-colors">
+                {sortedPurchases.map((compra) => {
+                  const isDevolucaoDoc = compra.tipoDocumento === 'devolucao_credito';
+                  const signedVal = getCompraSignedValue(compra);
+                  const credUtilizado = Number(compra.creditoUtilizado || 0);
+                  const desembolsoLiq = getCompraDesembolsoLiquido(compra);
+                  const isExpanded = Boolean(expandedCompraIds[compra.id]);
+                  const itensCount = compra.itensFaturados?.length || 0;
+                  return (
+                  <React.Fragment key={compra.id}>
+                  <tr className={`transition-colors ${isExpanded ? 'bg-slate-800/50' : 'hover:bg-slate-800/40'}`}>
                     {/* Data */}
                     <td className="py-2 px-3 font-mono text-slate-300 text-[11px]">
-                      {new Date(compra.data).toLocaleDateString('pt-BR')}
+                      <button
+                        type="button"
+                        onClick={() => toggleExpandCompra(compra.id)}
+                        className="inline-flex items-center gap-1.5 text-slate-300 hover:text-amber-400 transition-colors"
+                        title="Abrir / recolher itens desta NF"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                        )}
+                        <span>{new Date(compra.data).toLocaleDateString('pt-BR')}</span>
+                      </button>
                     </td>
 
                     {/* NF */}
@@ -344,7 +419,46 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
 
                     {/* Descrição */}
                     <td className="py-2 px-3 font-semibold text-slate-100 text-xs">
-                      {compra.descricao}
+                      <div className={isDevolucaoDoc ? 'text-rose-300' : ''}>{compra.descricao}</div>
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpandCompra(compra.id)}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors ${
+                            isExpanded
+                              ? 'bg-amber-400 text-slate-950 border-amber-400 font-bold'
+                              : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-400/50 hover:text-amber-300'
+                          }`}
+                        >
+                          <Package className="w-2.5 h-2.5" />
+                          <span>{itensCount > 0 ? `Abrir itens (${itensCount})` : 'Ver detalhes'}</span>
+                        </button>
+                        {isDevolucaoDoc && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] font-mono text-rose-300">
+                            DEVOLUÇÃO / CRÉDITO
+                          </span>
+                        )}
+                        {(compra.statusFiscal === 'devolvida_credito' || compra.statusFiscal === 'estornada') && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-[10px] font-mono text-rose-300">
+                            Devolvida ({compra.statusFiscal === 'devolvida_credito' ? 'Crédito em Loja' : 'Estorno'})
+                          </span>
+                        )}
+                        {compra.statusFiscal === 'devolvida_parcial' && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-mono text-amber-300">
+                            Devolvida Parcial
+                          </span>
+                        )}
+                        {credUtilizado > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                            Crédito abatido: R$ {formatNumberBR(credUtilizado)} • Caixa: R$ {formatNumberBR(desembolsoLiq)}
+                          </span>
+                        )}
+                        {(compra.isSplit || (compra.alocacoes && compra.alocacoes.length > 1)) && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-400/10 border border-amber-400/30 text-[10px] font-mono text-amber-300">
+                            Rateada: {(compra.percentualAlocado ?? 0).toFixed(0)}% desta fase (NF R$ {formatNumberBR(compra.valorTotalNf || compra.valorTotal)})
+                          </span>
+                        )}
+                      </div>
                     </td>
 
                     {/* Categoria */}
@@ -370,20 +484,108 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
                     </td>
 
                     {/* Total */}
-                    <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400 tabular-nums text-xs">
-                      {formatNumberBR(compra.valorTotal)}
+                    <td
+                      className={`py-2 px-3 text-right font-mono font-bold tabular-nums text-xs ${
+                        signedVal < 0 ? 'text-rose-400' : 'text-emerald-400'
+                      }`}
+                    >
+                      {signedVal < 0 ? `- ${formatNumberBR(Math.abs(signedVal))}` : formatNumberBR(signedVal)}
                     </td>
 
                     {/* Forma de Pagamento */}
                     <td className="py-2 px-3 text-center">
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 uppercase">
-                        {compra.formaPagamento.replace('_', ' ')}
-                      </span>
+                      {isDevolucaoDoc ? (
+                        <span className="text-[10px] font-mono text-slate-500">Crédito / Abatimento</span>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5 justify-center flex-wrap">
+                          <PaymentConditionControl
+                            compra={compra}
+                            compact
+                            onChange={(updates) => handlePaymentUpdate(compra.id, updates)}
+                          />
+                          {onOpenSplitModal && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenSplitModal(compra)}
+                              title="Ratear esta NF entre fases do cliente"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-amber-400 hover:text-slate-950 text-amber-400 border border-amber-400/30 text-[10px] font-bold transition-colors"
+                            >
+                              <Split className="w-3 h-3" />
+                              Ratear
+                            </button>
+                          )}
+                          {onOpenDevolucaoModal &&
+                            compra.statusFiscal !== 'devolvida_credito' &&
+                            compra.statusFiscal !== 'estornada' && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenDevolucaoModal(compra)}
+                              title="Registrar devolução e gerar crédito na loja"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-rose-500 hover:text-white text-rose-400 border border-rose-500/30 text-[10px] font-bold transition-colors"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Devolver
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
-                ))}
+                  {isExpanded && (
+                    <NfItensExpandPanel
+                      compra={compra}
+                      obras={obras.length > 0 ? obras : [project]}
+                      colSpan={9}
+                      onDevolverItem={onOpenDevolucaoModal}
+                    />
+                  )}
+                  </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Cronograma de Desembolso Derivado da Forma de Pagamento */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
+        <div className="px-4 py-2.5 bg-slate-950/80 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <CreditCard className="w-3.5 h-3.5 text-amber-400" />
+            <h3 className="font-mono font-bold text-slate-200 uppercase tracking-wider text-[11px]">
+              Cronograma de Desembolso (Resultado da Forma de Pagamento)
+            </h3>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] font-mono">
+            <span className="text-emerald-400">À vista: {formatCurrencyBR(cronogramaDesembolso.totalAVista)}</span>
+            <span className="text-amber-300">Parcelado: {formatCurrencyBR(cronogramaDesembolso.totalParcelado)}</span>
+          </div>
+        </div>
+        {cronogramaDesembolso.meses.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            Nenhuma parcela ou pagamento projetado.
+          </div>
+        ) : (
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {cronogramaDesembolso.meses.map((mes) => (
+              <div
+                key={mes.mesChave}
+                className="bg-slate-950/70 border border-slate-800 rounded-lg p-3 space-y-1.5"
+              >
+                <div className="flex items-center justify-between text-[11px] font-mono">
+                  <span className="font-bold text-slate-300 uppercase">{mes.mesLabel}</span>
+                  <span className="text-slate-500">{mes.parcelas.length}x</span>
+                </div>
+                <div className="text-sm font-mono font-black text-amber-400 tabular-nums">
+                  {formatCurrencyBR(mes.valorTotal)}
+                </div>
+                <div className="text-[10px] font-mono text-slate-400 flex justify-between">
+                  <span>À vista: {formatNumberBR(mes.valorAVista)}</span>
+                  <span>Parc.: {formatNumberBR(mes.valorParcelado)}</span>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>

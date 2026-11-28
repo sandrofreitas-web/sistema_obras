@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, Printer, Download, HardHat } from 'lucide-react';
 import { Projeto, Cenario } from '../types';
+import { getActiveCompositionItems } from '../utils/budgetComposition';
 
 interface PrintBudgetModalProps {
   isOpen: boolean;
@@ -18,7 +19,8 @@ export const PrintBudgetModal: React.FC<PrintBudgetModalProps> = ({
   const currentScenario =
     project.cenarios.find((c) => c.id === project.cenarioAtivoId) || project.cenarios[0];
 
-  const rawTotal = (currentScenario?.itens || []).reduce((acc, i) => acc + i.precoTotal, 0);
+  const activeItems = getActiveCompositionItems(currentScenario?.itens || []);
+  const rawTotal = activeItems.reduce((acc, i) => acc + i.precoTotal, 0);
   const contingency = (rawTotal * (project.contingenciaPercent ?? 10)) / 100;
   const grandTotal = rawTotal + contingency;
   const costPerM2 = project.areaTotalM2 > 0 ? grandTotal / project.areaTotalM2 : 0;
@@ -111,7 +113,7 @@ export const PrintBudgetModal: React.FC<PrintBudgetModalProps> = ({
           {/* Rooms and Items Table */}
           <div className="space-y-6">
             {project.ambientes.map((amb) => {
-              const items = (currentScenario?.itens || []).filter((i) => i.ambienteId === amb.id);
+              const items = activeItems.filter((i) => i.ambienteId === amb.id);
               const ambSubtotal = items.reduce((acc, i) => acc + i.precoTotal, 0);
 
               if (items.length === 0) return null;

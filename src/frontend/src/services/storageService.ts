@@ -1,4 +1,4 @@
-import { Material, Loja, Projeto, TaxonomiaClasse, ItemFilaOffline, PrecoCaptura, CompraReal } from '../types';
+import { Material, Loja, Projeto, TaxonomiaClasse, ItemFilaOffline, PrecoCaptura, CompraReal, Cliente, ProjetoMacro } from '../types';
 import {
   DEFAULT_TAXONOMIA,
   INITIAL_LOJAS,
@@ -7,12 +7,16 @@ import {
   INITIAL_PROJECTS,
   INITIAL_PROJECT_PASTORAL,
   INITIAL_PROJECT_MASCULINO,
+  INITIAL_CLIENTES,
+  INITIAL_PROJETOS_MACRO,
 } from '../data/initialData';
 
 const STORAGE_KEYS = {
   MATERIALS: 'obracerta_materials_icenv_2026',
   TAXONOMIA: 'obracerta_taxonomia_icenv_2026',
   LOJAS: 'obracerta_lojas_icenv_2026',
+  CLIENTES: 'obracerta_clientes_icenv_2026',
+  PROJETOS_MACRO: 'obracerta_projetos_macro_icenv_2026',
   PROJECTS: 'obracerta_projects_icenv_2026',
   ACTIVE_PROJECT_ID: 'obracerta_active_project_id_icenv_2026',
   OFFLINE_QUEUE: 'obracerta_offline_queue_icenv_2026',
@@ -47,9 +51,65 @@ export const storageService = {
     safeSave(STORAGE_KEYS.MATERIALS, INITIAL_MATERIALS);
     safeSave(STORAGE_KEYS.TAXONOMIA, DEFAULT_TAXONOMIA);
     safeSave(STORAGE_KEYS.LOJAS, INITIAL_LOJAS);
+    safeSave(STORAGE_KEYS.CLIENTES, INITIAL_CLIENTES);
+    safeSave(STORAGE_KEYS.PROJETOS_MACRO, INITIAL_PROJETOS_MACRO);
     safeSave(STORAGE_KEYS.PROJECTS, INITIAL_PROJECTS);
     safeSave(STORAGE_KEYS.ACTIVE_PROJECT_ID, INITIAL_PROJECT_PASTORAL.id);
     safeSave(STORAGE_KEYS.OFFLINE_QUEUE, []);
+  },
+
+  // === Clientes ===
+  getClientes(): Cliente[] {
+    const list = safeParse<Cliente[]>(STORAGE_KEYS.CLIENTES, []);
+    if (list.length === 0) {
+      safeSave(STORAGE_KEYS.CLIENTES, INITIAL_CLIENTES);
+      return INITIAL_CLIENTES;
+    }
+    return list;
+  },
+
+  saveCliente(cliente: Cliente): Cliente {
+    const list = this.getClientes();
+    const idx = list.findIndex((c) => c.id === cliente.id);
+    if (idx >= 0) {
+      list[idx] = cliente;
+    } else {
+      list.unshift(cliente);
+    }
+    safeSave(STORAGE_KEYS.CLIENTES, list);
+    return cliente;
+  },
+
+  deleteCliente(id: string): void {
+    const list = this.getClientes().filter((c) => c.id !== id);
+    safeSave(STORAGE_KEYS.CLIENTES, list);
+  },
+
+  // === Projetos Macro (Agrupadores de Obras por Cliente) ===
+  getProjetosMacro(): ProjetoMacro[] {
+    const list = safeParse<ProjetoMacro[]>(STORAGE_KEYS.PROJETOS_MACRO, []);
+    if (list.length === 0) {
+      safeSave(STORAGE_KEYS.PROJETOS_MACRO, INITIAL_PROJETOS_MACRO);
+      return INITIAL_PROJETOS_MACRO;
+    }
+    return list;
+  },
+
+  saveProjetoMacro(macro: ProjetoMacro): ProjetoMacro {
+    const list = this.getProjetosMacro();
+    const idx = list.findIndex((m) => m.id === macro.id);
+    if (idx >= 0) {
+      list[idx] = macro;
+    } else {
+      list.unshift(macro);
+    }
+    safeSave(STORAGE_KEYS.PROJETOS_MACRO, list);
+    return macro;
+  },
+
+  deleteProjetoMacro(id: string): void {
+    const list = this.getProjetosMacro().filter((m) => m.id !== id);
+    safeSave(STORAGE_KEYS.PROJETOS_MACRO, list);
   },
 
   // === Materiais ===
@@ -234,6 +294,41 @@ export const storageService = {
           compras = [...compras, ...missingCompras];
           projUpdated = true;
         }
+        // Backfill condicaoPagamento / quantidadeParcelas / devolução / crédito para compras em cache sem esses campos
+        const initialComprasMap = new Map(INITIAL_PROJECT_PASTORAL.compras.map((c) => [c.id, c]));
+        compras = compras.map((c) => {
+          const ref = initialComprasMap.get(c.id);
+          if (c.id === 'compra-telhanorte-005578' && c.valorTotal === 6536.46) {
+            projUpdated = true;
+            return {
+              ...c,
+              valorUnitario: 6636.46,
+              valorTotal: 6636.46,
+              valorTotalNf: 6636.46,
+              valorFrete: 540.34,
+            };
+          }
+          if (
+            ref &&
+            (c.condicaoPagamento === undefined ||
+              c.quantidadeParcelas === undefined ||
+              (ref.statusFiscal && (!c.statusFiscal || (c.statusFiscal === 'ativa' && ref.statusFiscal !== 'ativa'))) ||
+              (ref.creditoUtilizado !== undefined && c.creditoUtilizado === undefined) ||
+              (ref.tipoDocumento && c.tipoDocumento === undefined))
+          ) {
+            projUpdated = true;
+            return {
+              ...c,
+              condicaoPagamento: c.condicaoPagamento ?? ref.condicaoPagamento,
+              quantidadeParcelas: c.quantidadeParcelas ?? ref.quantidadeParcelas,
+              statusFiscal: (c.statusFiscal && c.statusFiscal !== 'ativa') ? c.statusFiscal : (ref.statusFiscal ?? c.statusFiscal),
+              creditoUtilizado: c.creditoUtilizado ?? ref.creditoUtilizado,
+              tipoDocumento: c.tipoDocumento ?? ref.tipoDocumento,
+              compraOrigemId: c.compraOrigemId ?? ref.compraOrigemId,
+            };
+          }
+          return c;
+        });
 
         if (proj.orcamentoMateriais !== INITIAL_PROJECT_PASTORAL.orcamentoMateriais) {
           proj.orcamentoMateriais = INITIAL_PROJECT_PASTORAL.orcamentoMateriais;
@@ -248,30 +343,37 @@ export const storageService = {
           const initialMap = new Map(initialCenario.itens.map((i) => [i.id, i]));
           const existingItemIds = new Set(projCenario.itens.map((i) => i.id));
           
-          // Atualiza itens existentes com preços reais e status comprado se estiverem na NF
+          // Atualiza itens existentes com preços reais, status comprado e statusItem (devolvido/substituido)
           let itensChanged = false;
           const mergedItens = projCenario.itens.map((it) => {
             const initialItem = initialMap.get(it.id);
-            if (
-              initialItem &&
-              initialItem.comprado &&
-              (!it.comprado || it.precoTotal !== initialItem.precoTotal || it.materialId !== initialItem.materialId)
-            ) {
-              itensChanged = true;
-              return {
-                ...it,
-                materialId: initialItem.materialId,
-                materialNome: initialItem.materialNome,
-                fabricante: initialItem.fabricante,
-                comprado: true,
-                precoUnitario: initialItem.precoUnitario,
-                precoTotal: initialItem.precoTotal,
-                lojaReferencia: initialItem.lojaReferencia || it.lojaReferencia,
-                unidade: initialItem.unidade || it.unidade,
-                quantidadeBase: initialItem.quantidadeBase || it.quantidadeBase,
-                quantidadeComPerda: initialItem.quantidadeComPerda || it.quantidadeComPerda,
-                observacoes: initialItem.observacoes || it.observacoes,
-              };
+            if (initialItem) {
+              const needsLifecycleSync =
+                (initialItem.statusItem && !it.statusItem) ||
+                (initialItem.substituiItemId && !it.substituiItemId);
+              const needsPriceSync =
+                initialItem.comprado &&
+                (!it.comprado || it.precoTotal !== initialItem.precoTotal || it.materialId !== initialItem.materialId);
+              if (needsLifecycleSync || needsPriceSync) {
+                itensChanged = true;
+                return {
+                  ...it,
+                  materialId: initialItem.materialId,
+                  materialNome: initialItem.materialNome,
+                  fabricante: initialItem.fabricante,
+                  comprado: initialItem.comprado || it.comprado,
+                  precoUnitario: initialItem.comprado ? initialItem.precoUnitario : it.precoUnitario,
+                  precoTotal: initialItem.comprado ? initialItem.precoTotal : it.precoTotal,
+                  lojaReferencia: initialItem.lojaReferencia || it.lojaReferencia,
+                  unidade: initialItem.unidade || it.unidade,
+                  quantidadeBase: initialItem.quantidadeBase || it.quantidadeBase,
+                  quantidadeComPerda: initialItem.quantidadeComPerda || it.quantidadeComPerda,
+                  observacoes: initialItem.observacoes || it.observacoes,
+                  statusItem: it.statusItem ?? initialItem.statusItem,
+                  substituiItemId: it.substituiItemId ?? initialItem.substituiItemId,
+                  motivoDevolucao: it.motivoDevolucao ?? initialItem.motivoDevolucao,
+                };
+              }
             }
             return it;
           });
@@ -293,7 +395,8 @@ export const storageService = {
           if (itensChanged) {
             projUpdated = true;
             const updatedTotal = finalItens.reduce(
-              (sum, it) => sum + (it.precoTotal || 0),
+              (sum, it) =>
+                sum + (it.statusItem === 'devolvido' || it.statusItem === 'substituido' ? 0 : it.precoTotal || 0),
               0
             );
             cenarios = proj.cenarios.map((c, idx) =>
@@ -317,6 +420,36 @@ export const storageService = {
             cenarios,
           };
         }
+      }
+
+      // Backfill de hierarquia Cliente -> Projeto -> Obra caso não exista no cache local
+      const initialMatch = INITIAL_PROJECTS.find((ip) => ip.id === proj.id);
+      if (initialMatch && !proj.clienteId && initialMatch.clienteId) {
+        updated = true;
+        return {
+          ...proj,
+          clienteId: initialMatch.clienteId,
+          projetoMacroId: initialMatch.projetoMacroId,
+          codigoObra: proj.codigoObra || initialMatch.codigoObra,
+          tipoObra: proj.tipoObra || initialMatch.tipoObra,
+          enderecoObra: proj.enderecoObra || initialMatch.enderecoObra,
+          responsavelTecnico: proj.responsavelTecnico || initialMatch.responsavelTecnico,
+          mestreObra: proj.mestreObra || initialMatch.mestreObra,
+          regimeContratacao: proj.regimeContratacao || initialMatch.regimeContratacao,
+        };
+      }
+      if (proj.id === 'proj-icenv-masculino' && proj.nome.includes('Banheiro Masculino') && initialMatch) {
+        updated = true;
+        return {
+          ...proj,
+          nome: initialMatch.nome,
+          descricao: initialMatch.descricao,
+          tipoObra: initialMatch.tipoObra,
+          enderecoObra: initialMatch.enderecoObra,
+          areaTotalM2: initialMatch.areaTotalM2,
+          status: initialMatch.status,
+          ambientes: initialMatch.ambientes,
+        };
       }
       return proj;
     });

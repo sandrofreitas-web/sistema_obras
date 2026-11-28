@@ -42,3 +42,6 @@ temp_studio_import/
 # Client project files (CAD/BIM/Media synced via Google Drive, outside Git)
 clientes/
 
+# Temporary skill evaluation workspaces
+.agents/skills/*-workspace/
+

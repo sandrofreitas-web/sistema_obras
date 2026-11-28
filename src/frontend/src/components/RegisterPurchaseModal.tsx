@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
-import { X, Receipt, Upload, DollarSign, Check, Store } from 'lucide-react';
-import { Projeto, CompraReal, ItemProjeto } from '../types';
+import React, { useEffect, useState } from 'react';
+import { X, Receipt, Upload, DollarSign, Check, Store, CreditCard } from 'lucide-react';
+import { Projeto, CompraReal, ItemProjeto, CreditoFornecedor } from '../types';
 import { storageService } from '../services/storageService';
+import { apiService } from '../services/apiService';
+import { getActiveCompositionItems } from '../utils/budgetComposition';
 
 interface RegisterPurchaseModalProps {
   isOpen: boolean;
@@ -16,14 +18,6 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
   activeProject,
   onProjectUpdated,
 }) => {
-  if (!isOpen || !activeProject) return null;
-
-  const currentScenario =
-    activeProject.cenarios.find((c) => c.id === activeProject.cenarioAtivoId) ||
-    activeProject.cenarios[0];
-
-  const plannedItems: ItemProjeto[] = currentScenario ? currentScenario.itens : [];
-
   const [selectedItemId, setSelectedItemId] = useState<string>('');
   const [descricao, setDescricao] = useState('');
   const [categoria, setCategoria] = useState('Revestimento');
@@ -34,8 +28,35 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
   const [valorTotal, setValorTotal] = useState<number | ''>('');
   const [numeroNotaFiscal, setNumeroNotaFiscal] = useState('');
   const [formaPagamento, setFormaPagamento] = useState<CompraReal['formaPagamento']>('pix');
+  const [condicaoPagamento, setCondicaoPagamento] = useState<'a_vista' | 'parcelado'>('a_vista');
+  const [quantidadeParcelas, setQuantidadeParcelas] = useState<number>(1);
   const [status, setStatus] = useState<CompraReal['status']>('pago');
   const [observacoes, setObservacoes] = useState('');
+  const [availableCreditos, setAvailableCreditos] = useState<CreditoFornecedor[]>([]);
+  const [selectedCreditoId, setSelectedCreditoId] = useState<string>('');
+  const [valorCreditoAplicar, setValorCreditoAplicar] = useState<string>('');
+
+  useEffect(() => {
+    if (isOpen && activeProject?.clienteId) {
+      void apiService.getCreditosCliente(activeProject.clienteId).then((list) => {
+        setAvailableCreditos(list.filter((c) => c.saldoDisponivel > 0));
+      });
+    } else {
+      setAvailableCreditos([]);
+      setSelectedCreditoId('');
+      setValorCreditoAplicar('');
+    }
+  }, [isOpen, activeProject?.clienteId]);
+
+  if (!isOpen || !activeProject) return null;
+
+  const currentScenario =
+    activeProject.cenarios.find((c) => c.id === activeProject.cenarioAtivoId) ||
+    activeProject.cenarios[0];
+
+  const plannedItems: ItemProjeto[] = getActiveCompositionItems(currentScenario?.itens);
+
+  const selectedCredito = availableCreditos.find((c) => c.id === selectedCreditoId) || null;
 
   // When user selects a planned item from budget, autofill description, category, unit and expected price
   const handleItemSelect = (itemId: string) => {
@@ -65,6 +86,13 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
     const qty = Number(quantidade) || 1;
     const total = Number(valorTotal);
     const unitPrice = qty > 0 ? total / qty : total;
+    const creditoAbatido = selectedCredito
+      ? Math.min(
+          total,
+          selectedCredito.saldoDisponivel,
+          Math.max(0, parseFloat(valorCreditoAplicar || '0') || selectedCredito.saldoDisponivel)
+        )
+      : 0;
 
     // Find planned item if any for planned vs actual calculation
     const matchedItem = plannedItems.find((i) => i.id === selectedItemId);
@@ -80,9 +108,12 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
       unidade,
       valorUnitario: Math.round(unitPrice * 100) / 100,
       valorTotal: total,
+      creditoUtilizado: creditoAbatido,
       valorPlanejado: matchedItem ? matchedItem.precoTotal : total,
       numeroNotaFiscal: numeroNotaFiscal || undefined,
       formaPagamento,
+      condicaoPagamento,
+      quantidadeParcelas: condicaoPagamento === 'a_vista' ? 1 : Math.max(1, quantidadeParcelas),
       status,
       observacoes,
     });
@@ -234,7 +265,7 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
           </div>
 
           {/* Nota Fiscal e Forma de Pagamento */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
                 Número NF-e / Cupom Fiscal
@@ -249,14 +280,28 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Forma de Pagamento
+                Meio de Pagamento
               </label>
               <select
                 value={formaPagamento}
-                onChange={(e) => setFormaPagamento(e.target.value as any)}
+                onChange={(e) => {
+                  const novaForma = e.target.value as CompraReal['formaPagamento'];
+                  setFormaPagamento(novaForma);
+                  if (
+                    novaForma === 'pix' ||
+                    novaForma === 'dinheiro' ||
+                    novaForma === 'cartao_debito' ||
+                    novaForma === 'transferencia'
+                  ) {
+                    setCondicaoPagamento('a_vista');
+                    setQuantidadeParcelas(1);
+                  } else {
+                    setCondicaoPagamento('parcelado');
+                  }
+                }}
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none"
               >
-                <option value="pix">PIX (À Vista)</option>
+                <option value="pix">PIX</option>
                 <option value="cartao_credito">Cartão de Crédito</option>
                 <option value="cartao_debito">Cartão de Débito</option>
                 <option value="boleto">Boleto Bancário</option>
@@ -264,7 +309,95 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
                 <option value="dinheiro">Dinheiro em Espécie</option>
               </select>
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Condição (À vista / n vezes)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={condicaoPagamento === 'a_vista' ? 'a_vista' : String(quantidadeParcelas)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'a_vista') {
+                      setCondicaoPagamento('a_vista');
+                      setQuantidadeParcelas(1);
+                    } else {
+                      setCondicaoPagamento('parcelado');
+                      setQuantidadeParcelas(Math.max(1, parseInt(v, 10) || 1));
+                    }
+                  }}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                >
+                  <option value="a_vista">À vista</option>
+                  <option value="1">Em 1x (30d)</option>
+                  {[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => (
+                    <option key={n} value={String(n)}>
+                      Em {n}x
+                    </option>
+                  ))}
+                </select>
+                {condicaoPagamento === 'parcelado' && (
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={quantidadeParcelas}
+                    onChange={(e) =>
+                      setQuantidadeParcelas(Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 1)))
+                    }
+                    title="Informe n vezes"
+                    className="w-14 bg-slate-900 border border-amber-500/40 rounded-lg px-2 py-2 text-xs font-mono text-amber-300 text-center outline-none"
+                  />
+                )}
+              </div>
+            </div>
           </div>
+
+          {/* Abatimento opcional com Crédito em Loja */}
+          {availableCreditos.length > 0 && (
+            <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-xl p-3 space-y-2">
+              <label className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                <CreditCard className="w-3.5 h-3.5" />
+                Abater Crédito em Loja Disponível (Substituição)
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <select
+                  value={selectedCreditoId}
+                  onChange={(e) => {
+                    const cid = e.target.value;
+                    setSelectedCreditoId(cid);
+                    const cred = availableCreditos.find((c) => c.id === cid);
+                    if (cred) {
+                      const cap = valorTotal !== '' ? Math.min(Number(valorTotal), cred.saldoDisponivel) : cred.saldoDisponivel;
+                      setValorCreditoAplicar(cap.toFixed(2));
+                    } else {
+                      setValorCreditoAplicar('');
+                    }
+                  }}
+                  className="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                >
+                  <option value="">-- Não usar crédito em loja --</option>
+                  {availableCreditos.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.fornecedorNome} (Doc {c.numeroNfOrigem || c.id}) — Saldo R$ {c.saldoDisponivel.toFixed(2)}
+                    </option>
+                  ))}
+                </select>
+                {selectedCredito && (
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max={selectedCredito.saldoDisponivel}
+                    value={valorCreditoAplicar}
+                    onChange={(e) => setValorCreditoAplicar(e.target.value)}
+                    placeholder="Valor abatido"
+                    className="bg-slate-900 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-300 outline-none"
+                  />
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Observações */}
           <div>

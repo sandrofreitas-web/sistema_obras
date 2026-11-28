@@ -1,416 +1,336 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  TrendingUp,
   DollarSign,
-  AlertCircle,
   CheckCircle2,
-  Calendar,
-  FileText,
-  Printer,
   ChevronRight,
+  ChevronDown,
   ShieldCheck,
-  Building2,
-  Clock,
+  Hammer,
   Layers,
-  ArrowUpRight,
   Receipt,
   CreditCard,
-  Eye,
-  Camera,
+  Clock,
+  Split,
+  RotateCcw,
+  Package,
 } from 'lucide-react';
 import { Projeto, CompraReal } from '../types';
+import { PaymentConditionControl } from './PaymentConditionControl';
+import { NfItensExpandPanel } from './NfItensExpandPanel';
+import {
+  buildCronogramaDesembolso,
+  CondicaoPagamento,
+  getCompraSignedValue,
+  getCompraDesembolsoLiquido,
+} from '../utils/paymentSchedule';
+import { apiService } from '../services/apiService';
 
 interface ExecutiveDashboardScreenProps {
   project: Projeto | null;
+  obras?: Projeto[];
   onOpenPrintBudget: () => void;
   onNavigateTab: (tabId: any) => void;
+  onProjectUpdated?: (project: Projeto) => void;
+  onOpenSplitModal?: (compra: CompraReal) => void;
+  onOpenDevolucaoModal?: (compra: CompraReal, itemCompraId?: string) => void;
 }
+
+const formatBRL = (val: number) =>
+  (val || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const formatDateBR = (iso?: string) => {
+  if (!iso) return '—';
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) return `${match[3]}/${match[2]}/${match[1]}`;
+  return iso;
+};
 
 export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> = ({
   project,
-  onOpenPrintBudget,
+  obras = [],
   onNavigateTab,
+  onProjectUpdated,
+  onOpenSplitModal,
+  onOpenDevolucaoModal,
 }) => {
-  const [viewMode, setViewMode] = useState<'gerencial' | 'cliente'>('gerencial');
-  const [isClientReportModalOpen, setIsClientReportModalOpen] = useState(false);
-
-  // Lista mestre unificada de compras reais (Zumkeller, Longametragem, Telhanorte e Sodimac)
+  const [expandedCompraIds, setExpandedCompraIds] = useState<Record<string, boolean>>({});
+  const toggleExpandCompra = (id: string) =>
+    setExpandedCompraIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  // Lista de compras reais isolada por obra ativa
   const comprasReaisCompletas: CompraReal[] = useMemo(() => {
-    if (project?.compras && project.compras.length > 0) {
-      return project.compras;
-    }
-    // Fallback com as 8 compras reais auditadas da Obra ICENV 2026
-    return [
-      {
-        id: 'compra-zumkeller-86006-1',
-        projetoId: project?.id || 'proj-icenv-pastoral',
-        descricao: 'NF-e 86.006: Insumos de Demolição, Caçambas e Entulho, Cimento e Brita',
-        categoria: 'Bruto / Estrutura',
-        fornecedorLoja: 'Depósito Zumkeller',
-        data: '2026-10-10',
-        quantidade: 1,
-        unidade: 'serviço',
-        valorUnitario: 4195.95,
-        valorTotal: 4195.95,
-        numeroNotaFiscal: 'NF 86.006',
-        formaPagamento: 'dinheiro',
-        status: 'pago',
-        observacoes: 'Demolição de beirais, descarte de entulho com caçambas e regularização de laje.',
-      },
-      {
-        id: 'compra-zumkeller-86006-2',
-        projetoId: project?.id || 'proj-icenv-pastoral',
-        descricao: 'Plafon LED sobrepor para a Área Externa (Retirado no balcão)',
-        categoria: 'Elétrica',
-        fornecedorLoja: 'Depósito Zumkeller',
-        data: '2026-10-10',
-        quantidade: 1,
-        unidade: 'un',
-        valorUnitario: 46.45,
-        valorTotal: 46.45,
-        numeroNotaFiscal: 'NF 86.006',
-        formaPagamento: 'dinheiro',
-        status: 'pago',
-        observacoes: 'Iluminação para beiral e área de descarte.',
-      },
-      {
-        id: 'compra-longametragem-92041',
-        projetoId: project?.id || 'proj-icenv-pastoral',
-        descricao: 'NF-e 92.041: 24 Unidades Guaru Tijolo Canaleta Baiano Econômico para Viga de Respaldo',
-        categoria: 'Bruto / Estrutura',
-        fornecedorLoja: 'Longametragem Ferragens LTDA',
-        data: '2026-10-15',
-        quantidade: 24,
-        unidade: 'un',
-        valorUnitario: 2.20,
-        valorTotal: 52.80,
-        numeroNotaFiscal: 'NF-e 92.041',
-        formaPagamento: 'dinheiro',
-        status: 'pago',
-        observacoes: 'Canaletas baianas para viga de respaldo da parede pastoral.',
-      },
-      {
-        id: 'compra-zumkeller-86653',
-        projetoId: project?.id || 'proj-icenv-pastoral',
-        descricao: 'NF-e 86.653: Tubulações Hidráulicas Krona (50mm/25mm), Esgoto (100mm/75mm) e 20 Sacos Brita 20kg',
-        categoria: 'Hidráulica',
-        fornecedorLoja: 'Depósito Zumkeller',
-        data: '2026-10-16',
-        quantidade: 6,
-        unidade: 'itens',
-        valorUnitario: 710.92,
-        valorTotal: 710.92,
-        numeroNotaFiscal: 'NF 86.653',
-        formaPagamento: 'dinheiro',
-        status: 'pago',
-        observacoes: 'Tubos e conexões de PVC Krona + brita e frete.',
-      },
-      {
-        id: 'compra-telhanorte-53813',
-        projetoId: project?.id || 'proj-icenv-pastoral',
-        descricao: 'NFC-e 53813: Conexões Tigre Água Fria/Esgoto, Registros Deca, Metais Docol Nova Logg e Pintura Suvinil',
-        categoria: 'Hidráulica',
-        fornecedorLoja: 'Telhanorte Marginal Tietê',
-        data: '2026-10-17',
-        quantidade: 37,
-        unidade: 'itens',
-        valorUnitario: 3261.79,
-        valorTotal: 3261.79,
-        numeroNotaFiscal: 'NFC-e 53813',
-        formaPagamento: 'cartao_credito',
-        status: 'pago',
-        observacoes: 'Hidráulica Tigre (Água Fria/Esgoto), Registros Deca, Metais Docol Nova Logg, Pintura Suvinil/Atlas.',
-      },
-      {
-        id: 'compra-telhanorte-005578',
-        projetoId: project?.id || 'proj-icenv-pastoral',
-        descricao: 'Pedido 005578: Porcelanato Eliane 90x90 Palavcorda (9 cx / 21,87m²), AC-III (13 sc), Bacia Smart Celite e Cuba Icasa',
-        categoria: 'Revestimento',
-        fornecedorLoja: 'Telhanorte Marginal Tietê',
-        data: '2026-10-17',
-        quantidade: 8,
-        unidade: 'itens',
-        valorUnitario: 6536.46,
-        valorTotal: 6536.46,
-        numeroNotaFiscal: 'PED-005578',
-        formaPagamento: 'cartao_credito',
-        status: 'pago',
-        observacoes: 'Porcelanato Eliane 90x90 Palavcorda (9 cx / 21,87m²), AC-III (13 sc), Bacia Smart Celite, Cuba Icasa, Vitrô (Entrega 22/10).',
-      },
-      {
-        id: 'compra-telhanorte-005576',
-        projetoId: project?.id || 'proj-icenv-pastoral',
-        descricao: 'Pedido 005576: 10,10 m² Revestimento Fachada Mint 7,5x25cm e Frete de Caminhão',
-        categoria: 'Revestimento',
-        fornecedorLoja: 'Telhanorte Marginal Tietê',
-        data: '2026-10-17',
-        quantidade: 10.1,
-        unidade: 'm²',
-        valorUnitario: 85.50,
-        valorTotal: 863.54,
-        numeroNotaFiscal: 'PED-005576',
-        formaPagamento: 'cartao_credito',
-        status: 'pago',
-        observacoes: '10,10 m² Revestimento Fachada Mint 7,5x25cm + Frete Caminhão (Entrega 04/11).',
-      },
-      {
-        id: 'compra-sodimac-1918242567',
-        projetoId: project?.id || 'proj-icenv-pastoral',
-        descricao: 'Ordem de Venda 1918242567: 2 Janelas Venezianas 6 Folhas 100x150cm CRV e Frete Domiciliar',
-        categoria: 'Bruto / Estrutura',
-        fornecedorLoja: 'Sodimac Dicico Tietê',
-        data: '2026-10-18',
-        quantidade: 2,
-        unidade: 'un',
-        valorUnitario: 2132.20,
-        valorTotal: 4264.41,
-        numeroNotaFiscal: 'OV-1918242567',
-        formaPagamento: 'cartao_credito',
-        status: 'pago',
-        observacoes: '2x Venezianas 6 Folhas 100x150cm CRV + Frete Domiciliar (Parcelado em 6x no cartão).',
-      },
-    ];
+    return project?.compras || [];
   }, [project]);
 
-  // Valores consolidados da Obra ICENV 2026
-  const orcamentoTeto = project?.orcamentoMaoObra && project?.orcamentoMateriais 
-    ? (project.orcamentoMaoObra + project.orcamentoMateriais) 
-    : 53825.00;
-  const maoObraContratada = project?.orcamentoMaoObra || 32500.00;
-  const totalMateriaisFaturados = comprasReaisCompletas.reduce((acc, c) => acc + c.valorTotal, 0);
-  const totalComprometido = maoObraContratada + totalMateriaisFaturados;
-  const saldoRestante = orcamentoTeto - totalComprometido;
-  const percentualConsumido = (totalComprometido / orcamentoTeto) * 100;
-  const reservaTecnica = project?.reservaTecnica || 3000.00;
+  // Valores consolidados da obra ativa
+  const maoObraContratada = project?.orcamentoMaoObra || 0;
+  const totalRealizado = useMemo(
+    () => comprasReaisCompletas.reduce((acc, c) => acc + getCompraSignedValue(c), 0),
+    [comprasReaisCompletas]
+  );
+  // Card Comprometido = valor do realizado
+  const valorComprometido = totalRealizado;
+  const custoComposto = maoObraContratada + totalRealizado;
+  const pctMaoObra = custoComposto > 0 ? (maoObraContratada / custoComposto) * 100 : 0;
+  const pctMateriais = custoComposto > 0 ? (totalRealizado / custoComposto) * 100 : 0;
 
-  // Parcelamento futuro do cartão
-  const parcelasFuturas = [
-    { mes: 'Novembro / 2026', valor: 710.73 + 3261.79 + 6536.46 + 863.54, descricao: 'Fatura Geral Telhanorte + 1ª Parcela Sodimac' },
-    { mes: 'Dezembro / 2026', valor: 710.73, descricao: '2ª Parcela Sodimac (Janelas CRV)' },
-    { mes: 'Janeiro / 2027', valor: 710.73, descricao: '3ª Parcela Sodimac (Janelas CRV)' },
-    { mes: 'Fevereiro / 2027', valor: 710.73, descricao: '4ª Parcela Sodimac (Janelas CRV)' },
-    { mes: 'Março / 2027', valor: 710.73, descricao: '5ª Parcela Sodimac (Janelas CRV)' },
-    { mes: 'Abril / 2027', valor: 710.76, descricao: '6ª Parcela Sodimac (Janelas CRV)' },
-  ];
+  // Avanço físico calculado a partir das etapas reais da obra
+  const etapas = project?.etapas || [];
+  const avancoFisicoMedio = useMemo(() => {
+    if (etapas.length === 0) return 0;
+    return Math.round(
+      etapas.reduce((acc, e) => acc + (e.percentualAvanco || 0), 0) / etapas.length
+    );
+  }, [etapas]);
+  const etapasConcluidas = etapas.filter((e) => e.percentualAvanco === 100 || e.status === 'concluida').length;
+
+  // Cronograma de desembolso derivado diretamente da forma/condição de pagamento das compras
+  const cronogramaDesembolso = useMemo(
+    () => buildCronogramaDesembolso(comprasReaisCompletas),
+    [comprasReaisCompletas]
+  );
+
+  const handlePaymentUpdate = (
+    compraId: string,
+    updates: {
+      formaPagamento: CompraReal['formaPagamento'];
+      condicaoPagamento: CondicaoPagamento;
+      quantidadeParcelas: number;
+    }
+  ) => {
+    if (!project || !onProjectUpdated) return;
+
+    const updatedCompras = (project.compras || []).map((c) =>
+      c.id === compraId
+        ? {
+            ...c,
+            formaPagamento: updates.formaPagamento,
+            condicaoPagamento: updates.condicaoPagamento,
+            quantidadeParcelas: updates.quantidadeParcelas,
+          }
+        : c
+    );
+
+    onProjectUpdated({
+      ...project,
+      compras: updatedCompras,
+      atualizadoEm: new Date().toISOString(),
+    });
+
+    void apiService.updateCompraPagamento(compraId, updates);
+  };
+
+  const statusLabel =
+    project?.status === 'em_andamento'
+      ? 'Obra em Andamento'
+      : project?.status === 'concluido'
+      ? 'Obra Concluída'
+      : project?.status === 'pausado'
+      ? 'Obra Pausada'
+      : 'Em Planejamento';
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16">
       {/* Top Header / Contexto da Obra */}
       <div className="bg-gradient-to-br from-[#0c1222] to-[#070b14] border border-slate-800/90 rounded-2xl p-5 sm:p-6 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1.5">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Obra Piloto em Andamento (Semana 2 de 5)
+              {statusLabel}
             </span>
             <span className="text-xs text-slate-400 font-mono">
-              Início: 13/10/2026 | Término: 15/11/2026
+              Início: {formatDateBR(project?.dataInicio)} | Previsão: {formatDateBR(project?.dataPrevisao)}
             </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-            {project?.nome || 'Reforma ICENV 2026 — Casa Pastoral & Bloco Masculino'}
+            {project?.nome || 'Selecione uma obra'}
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Cockpit Executivo Físico-Financeiro, Curva S e Acompanhamento de Diretoria/Clientes.
+            Cockpit Executivo Físico-Financeiro.
           </p>
         </div>
 
-        {/* Quick Actions */}
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          {/* Alternador de Visão */}
-          <div className="bg-slate-900/90 p-1 rounded-xl flex items-center border border-slate-800">
-            <button
-              onClick={() => setViewMode('gerencial')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                viewMode === 'gerencial'
-                  ? 'bg-slate-800 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Visão Gerencial
-            </button>
-            <button
-              onClick={() => setViewMode('cliente')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                viewMode === 'cliente'
-                  ? 'bg-slate-800 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Visão do Cliente
-            </button>
-          </div>
-
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setIsClientReportModalOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-black shadow-md shadow-amber-400/10 active:scale-95 transition-all"
+            onClick={() => onNavigateTab('etapas')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700/80 text-xs font-bold transition-colors"
           >
-            <FileText className="w-4 h-4 stroke-[2.5]" />
-            <span>Relatório Cliente PDF</span>
+            <Hammer className="w-3.5 h-3.5 text-amber-400" />
+            <span>Cronograma Físico</span>
+          </button>
+          <button
+            onClick={() => onNavigateTab('execucao')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition-all active:scale-95"
+          >
+            <Receipt className="w-3.5 h-3.5 stroke-[2.5]" />
+            <span>Gerenciar Compras & NFs</span>
           </button>
         </div>
       </div>
 
-      {/* Grid de KPIs Financeiros Executivos */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: Teto Aprovado */}
+      {/* Grid de KPIs Executivos Físico-Financeiros (Comprometido = Realizado, Mão de Obra, Avanço Físico) */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        {/* Card 1: Comprometido (= Valor do Realizado) */}
         <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 shadow-lg relative overflow-hidden">
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">Investimento Teto</span>
-            <Building2 className="w-5 h-5 text-slate-400" />
-          </div>
-          <div className="text-2xl font-mono tabular-nums font-black text-white tracking-tight">
-            R$ {orcamentoTeto.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-          </div>
-          <div className="mt-2 text-xs text-slate-400 flex items-center justify-between border-t border-slate-800/80 pt-2 font-mono">
-            <span>Reserva Técnica (+10%):</span>
-            <span className="font-bold text-slate-200 tabular-nums">R$ {reservaTecnica.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-          </div>
-        </div>
-
-        {/* Card 2: Comprometido Geral */}
-        <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 shadow-lg relative overflow-hidden">
-          <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">Comprometido (MO + Mat)</span>
+            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
+              Comprometido (Realizado)
+            </span>
             <DollarSign className="w-5 h-5 text-amber-400" />
           </div>
           <div className="text-2xl font-mono tabular-nums font-black text-amber-400 tracking-tight">
-            R$ {totalComprometido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+            R$ {formatBRL(valorComprometido)}
           </div>
           <div className="mt-2 text-xs text-slate-400 flex items-center justify-between border-t border-slate-800/80 pt-2 font-mono">
-            <span>Consumo do Teto:</span>
-            <span className="font-bold text-amber-400 tabular-nums">{percentualConsumido.toFixed(1)}%</span>
+            <span>{comprasReaisCompletas.length} NF(s) / compras realizadas</span>
+            <span className="font-bold text-amber-400 tabular-nums">{pctMateriais.toFixed(1)}%</span>
           </div>
         </div>
 
-        {/* Card 3: Mão de Obra vs Materiais */}
+        {/* Card 2: Mão de Obra */}
         <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 shadow-lg relative overflow-hidden">
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">Mão de Obra Wagner</span>
+            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
+              Mão de Obra{project?.mestreObra ? ` · ${project.mestreObra}` : ''}
+            </span>
             <ShieldCheck className="w-5 h-5 text-emerald-400" />
           </div>
           <div className="text-2xl font-mono tabular-nums font-black text-slate-100 tracking-tight">
-            R$ {maoObraContratada.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+            R$ {formatBRL(maoObraContratada)}
           </div>
           <div className="mt-2 text-xs text-slate-400 flex items-center justify-between border-t border-slate-800/80 pt-2 font-mono">
             <span>Participação no Custo:</span>
-            <span className="font-bold text-emerald-400 tabular-nums">68,5%</span>
+            <span className="font-bold text-emerald-400 tabular-nums">{pctMaoObra.toFixed(1)}%</span>
           </div>
         </div>
 
-        {/* Card 4: Saldo e Semáforo */}
+        {/* Card 3: Avanço Físico */}
         <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 shadow-lg relative overflow-hidden">
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">Saldo em Caixa</span>
+            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
+              Avanço Físico da Obra
+            </span>
             <CheckCircle2 className="w-5 h-5 text-emerald-400" />
           </div>
           <div className="text-2xl font-mono tabular-nums font-black text-emerald-400 tracking-tight">
-            R$ {saldoRestante.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+            {avancoFisicoMedio}%
           </div>
-          <div className="mt-2 text-xs flex items-center justify-between border-t border-slate-800/80 pt-2">
-            <span className="text-slate-400 text-[11px]">Semáforo:</span>
-            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-              DENTRO DO TETO
+          <div className="mt-2 text-xs text-slate-400 flex items-center justify-between border-t border-slate-800/80 pt-2 font-mono">
+            <span>Etapas Concluídas:</span>
+            <span className="font-bold text-slate-200 tabular-nums">
+              {etapasConcluidas} / {etapas.length}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Gráficos Gerenciais: Curva S e Composição de Custos */}
+      {/* Painel Físico-Financeiro: Avanço Físico por Etapa + Mix Físico-Financeiro */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Curva S Físico-Financeira (2 colunas) */}
+        {/* Avanço Físico por Etapa (2 colunas) */}
         <div className="lg:col-span-2 bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-lg">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <TrendingUp className="w-5 h-5 text-amber-400" />
-                <span>Curva S Físico-Financeira — 5 Semanas da Obra</span>
+                <Hammer className="w-5 h-5 text-amber-400" />
+                <span>Execução Física por Etapa</span>
               </h2>
               <p className="text-xs text-slate-400">
-                Acompanhamento acumulado: Planejado vs Realizado semana a semana.
+                Progresso real registrado no canteiro por frente de serviço.
               </p>
             </div>
-            <div className="flex items-center gap-3 text-xs font-semibold">
-              <span className="flex items-center gap-1.5 text-slate-400">
-                <span className="w-2.5 h-2.5 rounded-full bg-slate-600 inline-block"></span> Planejado
-              </span>
-              <span className="flex items-center gap-1.5 text-emerald-400">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span> Realizado
-              </span>
-            </div>
+            <span className="text-xs font-mono font-bold text-amber-400 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800">
+              Média: {avancoFisicoMedio}%
+            </span>
           </div>
 
-          {/* Gráfico Visual de Barras com Curva */}
-          <div className="space-y-4 pt-2">
-            {[
-              { semana: 'Semana 1 (13/10 a 18/10)', escopo: 'Demolição, Caçambas e Beirais', planejado: 15, realizado: 100, valorPlan: 'R$ 8.000', valorReal: 'R$ 5.006 (Zumkeller)' },
-              { semana: 'Semana 2 (19/10 a 25/10) [ATUAL]', escopo: 'Hidráulica Tigre, Elétrica e Janelas', planejado: 45, realizado: 30, valorPlan: 'R$ 22.000', valorReal: 'R$ 14.926 (NFs Telha/Sodimac)' },
-              { semana: 'Semana 3 (26/10 a 01/11)', escopo: 'Contrapiso, Impermeabilização e Revestimento', planejado: 70, realizado: 0, valorPlan: 'R$ 38.000', valorReal: 'Pendente' },
-              { semana: 'Semana 4 (02/11 a 08/11)', escopo: 'Revestimentos Paredes, Granitos e Gesso', planejado: 88, realizado: 0, valorPlan: 'R$ 48.000', valorReal: 'Pendente' },
-              { semana: 'Semana 5 (09/11 a 15/11)', escopo: 'Louças Celite, Metais Docol, Pintura e Entrega', planejado: 100, realizado: 0, valorPlan: 'R$ 53.800', valorReal: 'Pendente' },
-            ].map((et, i) => (
-              <div key={i} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-semibold">
-                  <span className="text-slate-200">{et.semana} — <span className="font-normal text-slate-400">{et.escopo}</span></span>
-                  <span className="font-bold text-amber-300 font-mono tabular-nums">{et.valorReal}</span>
-                </div>
-                <div className="w-full bg-slate-900 border border-slate-800 rounded-full h-3.5 relative overflow-hidden flex">
-                  {/* Barra Planejada */}
-                  <div
-                    className="h-full bg-slate-700/60 rounded-full absolute"
-                    style={{ width: `${et.planejado}%` }}
-                  ></div>
-                  {/* Barra Realizada */}
-                  <div
-                    className="h-full bg-gradient-to-r from-emerald-500 to-emerald-400 rounded-full transition-all"
-                    style={{ width: `${Math.min(et.realizado, 100)}%` }}
-                  ></div>
-                </div>
-              </div>
-            ))}
-          </div>
+          {etapas.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+              <Clock className="w-6 h-6 mx-auto mb-2 opacity-40" />
+              Nenhuma etapa cadastrada para esta obra ainda.
+            </div>
+          ) : (
+            <div className="space-y-3.5">
+              {etapas.map((etapa) => {
+                const pct = Math.min(100, Math.max(0, etapa.percentualAvanco || 0));
+                const isDone = pct === 100 || etapa.status === 'concluida';
+                return (
+                  <div key={etapa.id} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-200 truncate" title={etapa.nome}>
+                        {etapa.nome}
+                      </span>
+                      <span
+                        className={`font-mono font-bold tabular-nums flex-shrink-0 ${
+                          isDone ? 'text-emerald-400' : pct > 0 ? 'text-amber-400' : 'text-slate-500'
+                        }`}
+                      >
+                        {pct}%
+                      </span>
+                    </div>
+                    <div className="w-full bg-slate-900 border border-slate-800 rounded-full h-2.5 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          isDone
+                            ? 'bg-emerald-500'
+                            : pct > 0
+                            ? 'bg-amber-400'
+                            : 'bg-slate-700'
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* Composição de Custos & Desembolso (1 coluna) */}
+        {/* Mix Físico-Financeiro (1 coluna) */}
         <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-lg flex flex-col justify-between">
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2 mb-1">
               <Layers className="w-5 h-5 text-amber-400" />
-              <span>Mix Físico-Financeiro</span>
+              <span>Composição Físico-Financeira</span>
             </h2>
             <p className="text-xs text-slate-400 mb-4">
-              Distribuição proporcional do capital alocado na obra.
+              Mão de obra contratada vs realizado em compras/NFs.
             </p>
 
             <div className="space-y-4 font-mono">
               <div>
                 <div className="flex justify-between text-xs font-bold mb-1">
-                  <span className="text-slate-300 font-sans font-semibold">Mão de Obra Wagner (68,5%)</span>
-                  <span className="text-emerald-400 tabular-nums">R$ 32.500,00</span>
+                  <span className="text-slate-300 font-sans font-semibold">
+                    Mão de Obra ({pctMaoObra.toFixed(1)}%)
+                  </span>
+                  <span className="text-emerald-400 tabular-nums">R$ {formatBRL(maoObraContratada)}</span>
                 </div>
                 <div className="w-full bg-slate-900 border border-slate-800 rounded-full h-2.5 overflow-hidden">
-                  <div className="bg-emerald-500 h-full rounded-full" style={{ width: '68.5%' }}></div>
+                  <div
+                    className="bg-emerald-500 h-full rounded-full transition-all"
+                    style={{ width: `${Math.min(100, pctMaoObra)}%` }}
+                  />
                 </div>
               </div>
 
               <div>
                 <div className="flex justify-between text-xs font-bold mb-1">
-                  <span className="text-slate-300 font-sans font-semibold">Materiais Homologados (31,5%)</span>
-                  <span className="text-amber-400 tabular-nums">R$ 14.926,20</span>
+                  <span className="text-slate-300 font-sans font-semibold">
+                    Materiais / NFs ({pctMateriais.toFixed(1)}%)
+                  </span>
+                  <span className="text-amber-400 tabular-nums">R$ {formatBRL(totalRealizado)}</span>
                 </div>
                 <div className="w-full bg-slate-900 border border-slate-800 rounded-full h-2.5 overflow-hidden">
-                  <div className="bg-amber-400 h-full rounded-full" style={{ width: '31.5%' }}></div>
+                  <div
+                    className="bg-amber-400 h-full rounded-full transition-all"
+                    style={{ width: `${Math.min(100, pctMateriais)}%` }}
+                  />
                 </div>
               </div>
 
-              <div>
-                <div className="flex justify-between text-xs font-bold mb-1">
-                  <span className="text-slate-300 font-sans font-semibold">Saldo Livre / Reserva</span>
-                  <span className="text-slate-300 tabular-nums">R$ 6.373,80</span>
-                </div>
-                <div className="w-full bg-slate-900 border border-slate-800 rounded-full h-2.5 overflow-hidden">
-                  <div className="bg-slate-600 h-full rounded-full" style={{ width: '12%' }}></div>
-                </div>
+              <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
+                <span className="text-slate-400 font-sans font-semibold">Total Geral (MO + Realizado)</span>
+                <span className="font-black text-white tabular-nums">R$ {formatBRL(custoComposto)}</span>
               </div>
             </div>
           </div>
@@ -420,167 +340,289 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
               onClick={() => onNavigateTab('plantas')}
               className="w-full flex items-center justify-between text-xs font-bold text-slate-300 hover:text-amber-400 py-1 transition-colors"
             >
-              <span>Ver Pranchas ARQ-01 e HID-01</span>
+              <span>Ver Pranchas de Engenharia</span>
               <ChevronRight className="w-4 h-4 text-amber-400" />
             </button>
           </div>
         </div>
       </div>
 
-      {/* Tabela Executiva de Compras e Faturas Homologadas */}
+      {/* Tabela Executiva de Compras e Notas Fiscais Homologadas */}
       <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-lg">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2">
               <Receipt className="w-5 h-5 text-amber-400" />
-              <span>Compras e Notas Fiscais Homologadas ({comprasReaisCompletas.length} registros)</span>
+              <span>Compras e Notas Fiscais ({comprasReaisCompletas.length} registros)</span>
             </h2>
             <p className="text-xs text-slate-400">
-              Total consolidado em compras reais: <strong className="text-white font-mono tabular-nums">R$ {totalMateriaisFaturados.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</strong> (Depósito Zumkeller, Longametragem, Telhanorte e Sodimac).
+              Total realizado em compras e NFs:{' '}
+              <strong className="text-white font-mono tabular-nums">R$ {formatBRL(totalRealizado)}</strong>.
+              Ajuste a forma de pagamento (À vista / Em n vezes) para recalcular o cronograma de desembolso.
             </p>
           </div>
-          <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-amber-400">
-            Banco Unificado ICENV 2026
-          </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-800 text-[10px] font-mono font-bold text-slate-400 uppercase tracking-wider">
-                <th className="py-2.5 px-3">Data</th>
-                <th className="py-2.5 px-3">Fornecedor Homologado</th>
-                <th className="py-2.5 px-3">Documento Fiscal</th>
-                <th className="py-2.5 px-3">Itens Principais</th>
-                <th className="py-2.5 px-3">Forma de Pagamento</th>
-                <th className="py-2.5 px-3 text-right">Valor Total</th>
-                <th className="py-2.5 px-3 text-center">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60 text-xs">
-              {comprasReaisCompletas.map((f, i) => (
-                <tr key={f.id || i} className="hover:bg-slate-800/30 transition-colors">
-                  <td className="py-3 px-3 font-mono text-slate-400">{f.data}</td>
-                  <td className="py-3 px-3 font-bold text-white">{f.fornecedorLoja}</td>
-                  <td className="py-3 px-3 font-mono text-[11px] text-amber-400">{f.numeroNotaFiscal || 'Recibo'}</td>
-                  <td className="py-3 px-3 max-w-xs text-slate-300 truncate" title={f.descricao || f.observacoes}>{f.descricao}</td>
-                  <td className="py-3 px-3 text-slate-400 capitalize">{f.formaPagamento.replace('_', ' ')}</td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums font-black text-white">
-                    R$ {f.valorTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                  </td>
-                  <td className="py-3 px-3 text-center">
-                    <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold border font-mono bg-emerald-500/10 text-emerald-400 border-emerald-500/20">
-                      {f.status === 'pago' ? 'Pago' : 'Faturado'}
-                    </span>
-                  </td>
+        {comprasReaisCompletas.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+            Nenhuma compra ou nota fiscal registrada para esta obra ainda.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-800 text-[10px] font-mono font-bold text-slate-400 uppercase tracking-wider">
+                  <th className="py-2.5 px-3">Data</th>
+                  <th className="py-2.5 px-3">Fornecedor</th>
+                  <th className="py-2.5 px-3">Documento Fiscal</th>
+                  <th className="py-2.5 px-3">Itens Principais</th>
+                  <th className="py-2.5 px-3">Forma de Pagamento (À vista / n vezes)</th>
+                  <th className="py-2.5 px-3 text-right">Valor Total</th>
+                  <th className="py-2.5 px-3 text-center">Status / Split</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 text-xs">
+                {comprasReaisCompletas.map((f, i) => {
+                  const isRateada = Boolean(f.isSplit || (f.alocacoes && f.alocacoes.length > 1));
+                  const isDevolucaoDoc = f.tipoDocumento === 'devolucao_credito';
+                  const signedVal = getCompraSignedValue(f);
+                  const credUtilizado = Number(f.creditoUtilizado || 0);
+                  const desembolsoLiq = getCompraDesembolsoLiquido(f);
+                  const isExpanded = Boolean(expandedCompraIds[f.id]);
+                  const itensCount = f.itensFaturados?.length || 0;
+                  return (
+                    <React.Fragment key={f.id || i}>
+                    <tr className={`transition-colors ${isExpanded ? 'bg-slate-800/40' : 'hover:bg-slate-800/30'}`}>
+                      <td className="py-3 px-3 font-mono text-slate-400 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpandCompra(f.id)}
+                          className="inline-flex items-center gap-1.5 text-slate-300 hover:text-amber-400 transition-colors"
+                          title="Abrir / recolher itens desta NF"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                          )}
+                          <span>{formatDateBR(f.data)}</span>
+                        </button>
+                      </td>
+                      <td className="py-3 px-3 font-bold text-white">{f.fornecedorLoja}</td>
+                      <td className="py-3 px-3 font-mono text-[11px] text-amber-400 whitespace-nowrap">
+                        {f.numeroNotaFiscal || 'Recibo'}
+                      </td>
+                      <td
+                        className="py-3 px-3 max-w-xs text-slate-300"
+                        title={f.descricao || f.observacoes}
+                      >
+                        <div className={`truncate ${isDevolucaoDoc ? 'text-rose-300' : ''}`}>{f.descricao}</div>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandCompra(f.id)}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors ${
+                              isExpanded
+                                ? 'bg-amber-400 text-slate-950 border-amber-400 font-bold'
+                                : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-400/50 hover:text-amber-300'
+                            }`}
+                          >
+                            <Package className="w-2.5 h-2.5" />
+                            <span>{itensCount > 0 ? `Abrir itens (${itensCount})` : 'Ver detalhes'}</span>
+                          </button>
+                          {isDevolucaoDoc && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] font-mono text-rose-300">
+                              DEVOLUÇÃO / CRÉDITO
+                            </span>
+                          )}
+                          {(f.statusFiscal === 'devolvida_credito' || f.statusFiscal === 'estornada') && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-[10px] font-mono text-rose-300">
+                              Devolvida ({f.statusFiscal === 'devolvida_credito' ? 'Crédito' : 'Estorno'})
+                            </span>
+                          )}
+                          {f.statusFiscal === 'devolvida_parcial' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-mono text-amber-300">
+                              Devolvida Parcial
+                            </span>
+                          )}
+                          {credUtilizado > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                              Crédito abatido: R$ {formatBRL(credUtilizado)} • Caixa: R$ {formatBRL(desembolsoLiq)}
+                            </span>
+                          )}
+                          {isRateada && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-400/10 border border-amber-400/30 text-[10px] font-mono text-amber-300">
+                              Split {(f.percentualAlocado ?? 0).toFixed(0)}% desta fase (de R$ {formatBRL(f.valorTotalNf || f.valorTotal)})
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {isDevolucaoDoc ? (
+                          <span className="text-[10px] font-mono text-slate-500">Crédito / Abatimento</span>
+                        ) : (
+                          <PaymentConditionControl
+                            compra={f}
+                            onChange={(updates) => handlePaymentUpdate(f.id, updates)}
+                          />
+                        )}
+                      </td>
+                      <td
+                        className={`py-3 px-3 text-right font-mono tabular-nums font-black whitespace-nowrap ${
+                          signedVal < 0 ? 'text-rose-400' : 'text-white'
+                        }`}
+                      >
+                        {signedVal < 0 ? `- R$ ${formatBRL(Math.abs(signedVal))}` : `R$ ${formatBRL(signedVal)}`}
+                      </td>
+                      <td className="py-3 px-3 text-center">
+                        <div className="inline-flex items-center gap-1.5 flex-wrap justify-center">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border font-mono ${
+                              isDevolucaoDoc
+                                ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            }`}
+                          >
+                            {isDevolucaoDoc
+                              ? 'Crédito'
+                              : f.status === 'pago'
+                              ? 'Pago'
+                              : f.status === 'agendado'
+                              ? 'Agendado'
+                              : 'Pendente'}
+                          </span>
+                          {!isDevolucaoDoc && onOpenSplitModal && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenSplitModal(f)}
+                              title="Ratear esta NF entre fases do cliente"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-slate-900 hover:bg-amber-400 hover:text-slate-950 text-amber-400 border border-amber-400/30 transition-colors"
+                            >
+                              <Split className="w-3 h-3" />
+                              Ratear
+                            </button>
+                          )}
+                          {!isDevolucaoDoc &&
+                            onOpenDevolucaoModal &&
+                            f.statusFiscal !== 'devolvida_credito' &&
+                            f.statusFiscal !== 'estornada' && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenDevolucaoModal(f)}
+                              title="Registrar devolução e gerar crédito"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-slate-900 hover:bg-rose-500 hover:text-white text-rose-400 border border-rose-500/30 transition-colors"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Devolver
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <NfItensExpandPanel
+                        compra={f}
+                        obras={obras}
+                        colSpan={7}
+                        onDevolverItem={onOpenDevolucaoModal}
+                      />
+                    )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
-      {/* Cronograma de Parcelas Futuras no Cartão */}
+      {/* Cronograma de Desembolso (Resultado da Forma de Pagamento) */}
       <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-lg">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2">
               <CreditCard className="w-5 h-5 text-amber-400" />
-              <span>Cronograma de Desembolso Futuro no Cartão (1x a 6x)</span>
+              <span>Cronograma de Desembolso</span>
             </h2>
             <p className="text-xs text-slate-400">
-              Fluxo de parcelamento equalizado para proteger a entrada mensal de dízimos/ofertas da igreja.
+              Fluxo mensal calculado automaticamente a partir da forma e condição de pagamento de cada compra/NF.
             </p>
           </div>
-        </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          {parcelasFuturas.map((p, idx) => (
-            <div key={idx} className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 text-center">
-              <div className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-tight">{p.mes}</div>
-              <div className="text-sm font-mono tabular-nums font-black text-amber-400 my-1">
-                R$ {p.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-              </div>
-              <div className="text-[10px] text-slate-400 truncate" title={p.descricao}>
-                {p.descricao}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Modal de Relatório do Cliente (Print-Ready) */}
-      {isClientReportModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl relative">
-            <div className="flex justify-between items-center border-b border-slate-200 dark:border-slate-800 pb-4 mb-6">
-              <div>
-                <h3 className="text-lg font-black text-slate-900 dark:text-slate-100">
-                  Relatório Executivo da Obra — Prestação de Contas
-                </h3>
-                <p className="text-xs text-slate-500">Documento pronto para envio à diretoria, conselho ou cliente.</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => window.print()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Imprimir Relatório</span>
-                </button>
-                <button
-                  onClick={() => setIsClientReportModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 font-bold px-2 py-1 text-sm"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-6 text-slate-800 dark:text-slate-200 text-xs sm:text-sm">
-              <div className="bg-slate-50 dark:bg-slate-800 p-4 rounded-xl">
-                <h4 className="font-bold text-slate-900 dark:text-white mb-2">1. Resumo do Avanço da Obra</h4>
-                <p>
-                  A <strong>Reforma do Banheiro da Casa Pastoral (Fase 1)</strong> completou a 1ª semana com 100% das demolições concluídas e beirais regularizados. A 2ª semana está em andamento com a substituição da rede hidráulica de água fria e esgoto (materiais Tigre homologados), e as novas janelas venezianas de 6 folhas já foram faturadas na Sodimac.
-                </p>
-              </div>
-
-              <div>
-                <h4 className="font-bold text-slate-900 dark:text-white mb-2">2. Balanço Financeiro Acumulado</h4>
-                <div className="grid grid-cols-3 gap-3 text-center">
-                  <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-lg">
-                    <span className="text-[11px] text-slate-500">Orçamento Aprovado</span>
-                    <p className="font-black text-base">R$ 53.800,00</p>
-                  </div>
-                  <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-lg">
-                    <span className="text-[11px]">Comprometido até 18/10</span>
-                    <p className="font-black text-base">R$ 47.426,20</p>
-                  </div>
-                  <div className="p-3 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 rounded-lg">
-                    <span className="text-[11px]">Saldo em Caixa</span>
-                    <p className="font-black text-base">R$ 6.373,80</p>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <h4 className="font-bold text-slate-900 dark:text-white mb-2">3. Faturamentos Oficiais Registrados</h4>
-                <ul className="list-disc pl-5 space-y-1 text-xs text-slate-600 dark:text-slate-400">
-                  <li><strong>Sodimac (18/10):</strong> 2x Venezianas 6F 100x150cm CRV — R$ 4.264,41 (6x no cartão).</li>
-                  <li><strong>Telhanorte (17/10):</strong> Hidráulica Tigre, Pintura e Metais Docol Nova Logg — R$ 3.261,79.</li>
-                  <li><strong>Telhanorte (17/10):</strong> Porcelanato Eliane 90x90, AC-III, Bacia Celite — R$ 6.536,46.</li>
-                  <li><strong>Telhanorte (17/10):</strong> 10,10m² Revestimento Fachada Mint — R$ 863,54.</li>
-                </ul>
-              </div>
-
-              <div className="pt-6 border-t border-slate-200 dark:border-slate-800 flex justify-between items-center text-xs text-slate-400">
-                <div>Emitido em: {new Date().toLocaleDateString('pt-BR')} por Antigravity / Sandro Gestor</div>
-                <div>Status: Aprovado pela Comissão de Obras</div>
-              </div>
-            </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 font-bold">
+              À vista: R$ {formatBRL(cronogramaDesembolso.totalAVista)}
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-300 font-bold">
+              Parcelado: R$ {formatBRL(cronogramaDesembolso.totalParcelado)}
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white font-black">
+              Total: R$ {formatBRL(cronogramaDesembolso.totalGeral)}
+            </span>
           </div>
         </div>
-      )}
+
+        {cronogramaDesembolso.meses.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+            Sem lançamentos de pagamento para projetar o cronograma de desembolso.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {cronogramaDesembolso.meses.map((mes) => (
+              <div
+                key={mes.mesChave}
+                className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between space-y-2.5"
+              >
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono font-bold text-slate-300 uppercase tracking-tight">
+                      {mes.mesLabel}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-500">
+                      {mes.parcelas.length} lanc.
+                    </span>
+                  </div>
+                  <div className="text-lg font-mono tabular-nums font-black text-amber-400 mt-1">
+                    R$ {formatBRL(mes.valorTotal)}
+                  </div>
+                  {(mes.valorAVista > 0 || mes.valorParcelado > 0) && (
+                    <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 mt-1">
+                      {mes.valorAVista > 0 && (
+                        <span className="text-emerald-400">À vista: R$ {formatBRL(mes.valorAVista)}</span>
+                      )}
+                      {mes.valorParcelado > 0 && (
+                        <span className="text-amber-300">Parc.: R$ {formatBRL(mes.valorParcelado)}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="border-t border-slate-800/80 pt-2 space-y-1 max-h-28 overflow-y-auto">
+                  {mes.parcelas.map((p, idx) => (
+                    <div
+                      key={`${p.compraId}-${p.numeroParcela}-${idx}`}
+                      className="flex items-center justify-between gap-2 text-[10px] text-slate-400"
+                      title={`${p.fornecedorLoja} (${p.numeroNotaFiscal || 'S/N'}) - ${p.descricao}`}
+                    >
+                      <span className="truncate">
+                        {p.fornecedorLoja}{' '}
+                        <span className="text-slate-500 font-mono">
+                          {p.condicaoPagamento === 'a_vista'
+                            ? '(À vista)'
+                            : `(${p.numeroParcela}/${p.totalParcelas})`}
+                        </span>
+                      </span>
+                      <span className="font-mono text-slate-200 tabular-nums flex-shrink-0">
+                        R$ {formatBRL(p.valorParcela)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

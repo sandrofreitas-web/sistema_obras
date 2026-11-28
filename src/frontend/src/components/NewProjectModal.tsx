@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, FolderPlus, Plus, Trash2, Check } from 'lucide-react';
 import { Projeto, Ambiente } from '../types';
 import { storageService } from '../services/storageService';
+import { apiService } from '../services/apiService';
 
 interface NewProjectModalProps {
   isOpen: boolean;
@@ -14,9 +15,16 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   onClose,
   onProjectCreated,
 }) => {
+  const clientes = storageService.getClientes();
+  const projetosMacro = storageService.getProjetosMacro();
+
+  const [clienteId, setClienteId] = useState(clientes[0]?.id || '');
+  const [projetoMacroId, setProjetoMacroId] = useState(projetosMacro[0]?.id || '');
+  const [codigoObra, setCodigoObra] = useState('');
   const [nome, setNome] = useState('');
   const [descricao, setDescricao] = useState('');
-  const [cliente, setCliente] = useState('');
+  const [cliente, setCliente] = useState(clientes[0]?.nome || '');
+  const [mestreObra, setMestreObra] = useState('');
   const [areaTotalM2, setAreaTotalM2] = useState<number | ''>(65);
   const [dataPrevisao, setDataPrevisao] = useState(
     new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
@@ -62,11 +70,16 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       areaPisoM2: a.areaPisoM2,
     }));
 
+    const selectedCliente = clientes.find((c) => c.id === clienteId);
     const newProject: Projeto = {
       id: projectId,
+      clienteId: clienteId || undefined,
+      projetoMacroId: projetoMacroId || undefined,
+      codigoObra: codigoObra.trim() || undefined,
       nome,
       descricao: descricao || 'Projeto de reforma e especificação de materiais',
-      cliente: cliente || undefined,
+      cliente: selectedCliente?.nome || cliente || undefined,
+      mestreObra: mestreObra.trim() || undefined,
       areaTotalM2: Number(areaTotalM2) || 60,
       dataInicio: new Date().toISOString().split('T')[0],
       dataPrevisao,
@@ -133,6 +146,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
     storageService.saveProject(newProject);
     storageService.setActiveProjectId(newProject.id);
+    void apiService.createProjeto(newProject);
     onProjectCreated(newProject);
     onClose();
   };
@@ -156,30 +170,89 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
-          {/* Nome e Cliente */}
+          {/* Cliente e Projeto Agrupador */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Nome do Projeto *
+                Cliente
+              </label>
+              <select
+                value={clienteId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setClienteId(id);
+                  const cObj = clientes.find((c) => c.id === id);
+                  if (cObj) setCliente(cObj.nome);
+                  const firstM = projetosMacro.find((m) => m.clienteId === id);
+                  setProjetoMacroId(firstM ? firstM.id : '');
+                }}
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+              >
+                <option value="">Sem cliente vinculado</option>
+                {clientes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Projeto Agrupador
+              </label>
+              <select
+                value={projetoMacroId}
+                onChange={(e) => setProjetoMacroId(e.target.value)}
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+              >
+                <option value="">Obra avulsa (sem projeto)</option>
+                {projetosMacro
+                  .filter((m) => !clienteId || m.clienteId === clienteId)
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.nome}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Código, Nome da Obra e Mestre */}
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Código Obra
+              </label>
+              <input
+                type="text"
+                value={codigoObra}
+                onChange={(e) => setCodigoObra(e.target.value)}
+                placeholder="OBRA-03"
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-amber-400"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Nome da Obra *
               </label>
               <input
                 type="text"
                 required
                 value={nome}
                 onChange={(e) => setNome(e.target.value)}
-                placeholder="Ex: Reforma Apto Pinheiros 80m²"
+                placeholder="Ex: 3ª Fase: Cozinha Industrial"
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
               />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Cliente / Proprietário
+                Mestre / Empreiteiro
               </label>
               <input
                 type="text"
-                value={cliente}
-                onChange={(e) => setCliente(e.target.value)}
-                placeholder="Ex: Família Souza"
+                value={mestreObra}
+                onChange={(e) => setMestreObra(e.target.value)}
+                placeholder="Ex: Wagner"
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
               />
             </div>

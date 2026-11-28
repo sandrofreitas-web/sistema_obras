@@ -148,21 +148,95 @@ class ItemCompraIn(BaseModel):
     qtd_comprada: float
     preco_unitario_real: float
     item_projeto_id: Optional[str] = None
+    projeto_id: Optional[str] = None
+    descricao_nf: Optional[str] = None
+
+
+class NfAlocacaoIn(BaseModel):
+    projeto_id: str
+    ambiente_id: Optional[str] = None
+    valor_alocado: Optional[float] = None
+    percentual_alocado: Optional[float] = None
+    observacoes: Optional[str] = None
+
+
+class ItemAlocacaoSplitIn(BaseModel):
+    item_compra_id: str
+    projeto_id: str
+
+
+class NfSplitRequestIn(BaseModel):
+    criterio_split: str = "valor_manual"  # unico | percentual | valor_manual | por_item
+    alocacoes: List[NfAlocacaoIn] = []
+    itens_alocacoes: List[ItemAlocacaoSplitIn] = []
+
+
+class NfAlocacaoOut(BaseModel):
+    id: str
+    compra_id: str
+    projeto_id: str
+    projeto_nome: Optional[str] = None
+    codigo_obra: Optional[str] = None
+    ambiente_id: Optional[str] = None
+    criterio_split: str
+    percentual_alocado: float
+    valor_alocado: float
+    observacoes: Optional[str] = None
 
 
 class CompraIn(BaseModel):
+    cliente_id: Optional[str] = None
+    projeto_macro_id: Optional[str] = None
     projeto_id: Optional[str] = None
     fornecedor_id: int
     numero_nf: Optional[str] = None
+    chave_acesso: Optional[str] = None
+    arquivo_hash_sha256: Optional[str] = None
+    arquivo_repositorio_path: Optional[str] = None
+    tipo_documento: str = "compra"  # compra | devolucao_credito
+    compra_origem_id: Optional[str] = None
     data_compra: date = Field(default_factory=date.today)
     valor_total: float
     valor_frete: float = 0.0
     valor_desconto_geral: float = 0.0
     forma_pagamento: str = "Cartao Credito"
+    condicao_pagamento: Optional[str] = None  # "a_vista" | "parcelado"
     quantidade_parcelas: int = 1
     foto_nf_url: Optional[str] = None
     observacoes: Optional[str] = None
     itens: Optional[List[ItemCompraIn]] = []
+    alocacoes: Optional[List[NfAlocacaoIn]] = None
+    credito_id: Optional[str] = None
+    valor_credito_aplicar: Optional[float] = None
+
+
+class ItemDevolucaoIn(BaseModel):
+    item_compra_id: str
+    qtd_devolvida: float = Field(..., gt=0)
+    valor_devolucao_override: Optional[float] = None
+    atualizar_wbs: bool = True
+
+
+class DevolucaoCompraIn(BaseModel):
+    valor_devolucao: Optional[float] = Field(default=None, gt=0)
+    modalidade: str = "credito_loja"  # credito_loja | estorno
+    numero_doc_devolucao: Optional[str] = None
+    data_devolucao: Optional[date] = None
+    motivo: Optional[str] = None
+    item_projeto_ids: Optional[List[str]] = None
+    itens: List[ItemDevolucaoIn] = []
+    foto_nf_url: Optional[str] = None
+
+
+class AplicarCreditoIn(BaseModel):
+    compra_destino_id: str
+    valor_aplicado: Optional[float] = None
+
+
+class ItemProjetoStatusIn(BaseModel):
+    status_item: str  # ativo | devolvido | substituido
+    motivo_devolucao: Optional[str] = None
+    substitui_item_id: Optional[str] = None
 
 
 class CompraOut(BaseModel):
@@ -176,10 +250,17 @@ class CompraOut(BaseModel):
     valor_frete: float
     valor_desconto_geral: float
     forma_pagamento: str
+    condicao_pagamento: str = "a_vista"
     quantidade_parcelas: int
     foto_nf_url: Optional[str] = None
     observacoes: Optional[str] = None
     parcelas: List[ParcelaOut] = []
+
+
+class AtualizarPagamentoCompraIn(BaseModel):
+    forma_pagamento: Optional[str] = None
+    condicao_pagamento: Optional[str] = None  # "a_vista" | "parcelado"
+    quantidade_parcelas: int = Field(default=1, ge=1, le=60)
 
 
 class ItemNotaFiscalExtraido(BaseModel):
@@ -195,6 +276,7 @@ class ItemNotaFiscalExtraido(BaseModel):
     item_projeto_id_sugerido: Optional[str] = None
     item_projeto_nome_sugerido: Optional[str] = None
     confianca_matching: Optional[float] = 0.0
+    projeto_id_destino: Optional[str] = None
 
 
 class IngestaoNotaFiscalResponse(BaseModel):
@@ -217,18 +299,34 @@ class IngestaoNotaFiscalResponse(BaseModel):
 
 
 class ConfirmarIngestaoNFIn(BaseModel):
-    projeto_id: str
+    cliente_id: Optional[str] = None
+    projeto_macro_id: Optional[str] = None
+    projeto_id: Optional[str] = None
     fornecedor_nome: str
     cnpj: Optional[str] = None
     numero_nf: Optional[str] = None
+    chave_acesso: Optional[str] = None
+    arquivo_hash_sha256: Optional[str] = None
+    arquivo_repositorio_path: Optional[str] = None
+    tipo_documento: str = "compra"
+    compra_origem_id: Optional[str] = None
     data_compra: date = Field(default_factory=date.today)
     valor_total: float
     valor_frete: float = 0.0
     valor_desconto_geral: float = 0.0
     forma_pagamento: str = "Cartao Credito"
+    condicao_pagamento: Optional[str] = None
     quantidade_parcelas: int = 1
     observacoes: Optional[str] = None
     itens: List[ItemNotaFiscalExtraido] = []
+    alocacoes: Optional[List[NfAlocacaoIn]] = None
+    criterio_split: Optional[str] = None
+    credito_id: Optional[str] = None
+    valor_credito_aplicar: Optional[float] = None
+
+
+class ScanRepositorioNFsIn(BaseModel):
+    pasta_path: Optional[str] = None
 
 
 # ============================================================================

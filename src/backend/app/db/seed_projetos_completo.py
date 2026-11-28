@@ -89,9 +89,10 @@ def seed_projetos_e_dados_completos(db: Session):
         {"id": 11, "nome": "Hiper Pedras Marmoraria", "tipo_parceiro": "Marmoraria", "especialidade": "Soleiras, Peitoris e Divisórias Institucionais", "status": "Homologado"},
     ]
     for f_data in fornecedores_lista:
-        f_exist = db.query(Fornecedor).filter((Fornecedor.id == f_data["id"]) | (Fornecedor.nome == f_data["nome"])).first()
+        f_exist = db.query(Fornecedor).filter(Fornecedor.nome == f_data["nome"]).first()
         if not f_exist:
-            db.add(Fornecedor(**f_data))
+            payload_f = {k: v for k, v in f_data.items() if k != "id"}
+            db.add(Fornecedor(**payload_f))
         else:
             f_exist.especialidade = f_data["especialidade"]
             f_exist.tipo_parceiro = f_data["tipo_parceiro"]
@@ -402,23 +403,47 @@ def seed_projetos_e_dados_completos(db: Session):
             "fornecedor_id": 2,
             "numero_nf": "PED-005578",
             "data_compra": date(2026, 10, 17),
-            "valor_total": Decimal("6536.46"),
+            "valor_total": Decimal("6636.46"),
             "valor_frete": Decimal("540.34"),
             "forma_pagamento": "cartao_credito",
             "quantidade_parcelas": 1,
             "foto_nf_url": "Telha Norte_17Out_2.pdf",
             "observacoes": "Porcelanato Eliane Palavcorda 90x90 (21,87m²), 13 sacos AC-III, rejunte acrílico, kit niveladores, Bacia Smart Celite, Cuba Icasa, Vitrô Top Sul e frete.",
-            "parcelas": [(1, date(2026, 11, 17), Decimal("6536.46"), "Pendente", None)],
+            "parcelas": [(1, date(2026, 11, 17), Decimal("6636.46"), "Pendente", None)],
         },
     ]
 
+    def resolve_fornecedor_id(compra_id: str, fallback_id: int) -> int:
+        if "zumkeller" in compra_id:
+            f = db.query(Fornecedor).filter(Fornecedor.nome.ilike("%Zumkeller%")).first()
+            if f:
+                return f.id
+        elif "longametragem" in compra_id:
+            f = db.query(Fornecedor).filter(Fornecedor.nome.ilike("%Longametragem%")).first()
+            if f:
+                return f.id
+        elif "sodimac" in compra_id:
+            f = db.query(Fornecedor).filter(Fornecedor.nome.ilike("%Sodimac%")).first()
+            if f:
+                return f.id
+        elif "telhanorte" in compra_id:
+            f = db.query(Fornecedor).filter(Fornecedor.nome.ilike("%Telhanorte%")).first()
+            if f:
+                return f.id
+        f_fallback = db.query(Fornecedor).filter_by(id=fallback_id).first()
+        if f_fallback:
+            return f_fallback.id
+        f_any = db.query(Fornecedor).first()
+        return f_any.id if f_any else fallback_id
+
     for c_info in compras_reais_data:
+        resolved_forn_id = resolve_fornecedor_id(c_info["id"], c_info["fornecedor_id"])
         c_exist = db.query(Compra).filter_by(id=c_info["id"]).first()
         if not c_exist:
             c_exist = Compra(
                 id=c_info["id"],
                 projeto_id=c_info["projeto_id"],
-                fornecedor_id=c_info["fornecedor_id"],
+                fornecedor_id=resolved_forn_id,
                 numero_nf=c_info["numero_nf"],
                 data_compra=c_info["data_compra"],
                 valor_total=c_info["valor_total"],
@@ -433,7 +458,7 @@ def seed_projetos_e_dados_completos(db: Session):
             db.flush()
         else:
             c_exist.projeto_id = c_info["projeto_id"]
-            c_exist.fornecedor_id = c_info["fornecedor_id"]
+            c_exist.fornecedor_id = resolved_forn_id
             c_exist.valor_total = c_info["valor_total"]
             c_exist.quantidade_parcelas = c_info["quantidade_parcelas"]
             c_exist.forma_pagamento = c_info["forma_pagamento"]
@@ -458,7 +483,7 @@ def seed_projetos_e_dados_completos(db: Session):
     db.commit()
 
     # ---------------------------------------------------------
-    # 6. PROJETO 2: Banheiro Masculino Igreja 2026 (proj-icenv-masculino)
+    # 6. PROJETO 2: Banheiro Feminino Igreja — Opção 2 (proj-icenv-masculino)
     # ---------------------------------------------------------
     masc_id = "proj-icenv-masculino"
     proj_masculino = db.query(Projeto).filter_by(id=masc_id).first()
@@ -466,39 +491,55 @@ def seed_projetos_e_dados_completos(db: Session):
     if not proj_masculino:
         proj_masculino = Projeto(
             id=masc_id,
-            nome="2ª Fase: Banheiro Masculino Igreja — Obra ICENV 2026",
-            status="Planejamento",
+            nome="2ª Fase: Banheiro Feminino Igreja (Opção 2) — Obra ICENV 2026",
+            status="Em Execução",
+            tipo_obra="Reforma Sanitária Coletiva (Feminino Opção 2)",
+            endereco_obra="Templo Principal — Banheiro Feminino (Opção 2)",
+            area_total_m2=14.25,
             data_inicio=date(2026, 11, 3),
-            data_previsao_fim=date(2026, 11, 24),
+            data_previsao_fim=date(2026, 12, 5),
             orcamento_teto=28325.00,
             orcamento_mao_obra=15500.00,
             orcamento_materiais=12825.00,
             reserva_tecnica=2500.00,
-            descricao="Reforma completa do Bloco Sanitário Coletivo Masculino da Igreja (~10m² piso / 37m² paredes), revisão completa hidráulica/elétrica, montagem de divisórias de granito nos boxes, 2 bacias, 2 mictórios e forro de gesso. Mão de obra contratada Wagner R$ 15.500,00 e Materiais R$ 12.825,00.",
+            descricao="Conversão para Banheiro Feminino (Opção 2 — 3,84m x 3,71m): 3 cabines sanitárias + 1 cabine chuveiro em Laminado TS 10mm, bancada 2,07m c/ 3 cubas Kohler Taut, Porcelanato Portinari Verona 90x90 e Parede Incepa Glacial Snow 32x59.",
         )
         db.add(proj_masculino)
         db.flush()
     else:
-        proj_masculino.nome = "2ª Fase: Banheiro Masculino Igreja — Obra ICENV 2026"
-        proj_masculino.status = "Planejamento"
+        proj_masculino.nome = "2ª Fase: Banheiro Feminino Igreja (Opção 2) — Obra ICENV 2026"
+        proj_masculino.status = "Em Execução"
+        proj_masculino.tipo_obra = "Reforma Sanitária Coletiva (Feminino Opção 2)"
+        proj_masculino.endereco_obra = "Templo Principal — Banheiro Feminino (Opção 2)"
+        proj_masculino.area_total_m2 = 14.25
         proj_masculino.orcamento_teto = 28325.00
         proj_masculino.orcamento_mao_obra = 15500.00
         proj_masculino.orcamento_materiais = 12825.00
         proj_masculino.reserva_tecnica = 2500.00
+        proj_masculino.descricao = "Conversão para Banheiro Feminino (Opção 2 — 3,84m x 3,71m): 3 cabines sanitárias + 1 cabine chuveiro em Laminado TS 10mm, bancada 2,07m c/ 3 cubas Kohler Taut, Porcelanato Portinari Verona 90x90 e Parede Incepa Glacial Snow 32x59."
 
-    # Ambientes Masculino
+    # Ambientes Fase 2 (Banheiro Feminino)
     amb_masc_id = "amb-masculino"
     amb_comum_masc_id = "amb-comum-masculino"
 
-    if not db.query(Ambiente).filter_by(id=amb_masc_id).first():
-        db.add(Ambiente(id=amb_masc_id, projeto_id=masc_id, nome="Banheiro Masculino Igreja", area_piso=10.00, area_parede=37.00, perimetro=13.00))
+    amb_bf = db.query(Ambiente).filter_by(id=amb_masc_id).first()
+    if not amb_bf:
+        db.add(Ambiente(id=amb_masc_id, projeto_id=masc_id, nome="Banheiro Feminino Igreja (Opção 2)", area_piso=14.25, area_parede=52.00, perimetro=15.10))
+    else:
+        amb_bf.nome = "Banheiro Feminino Igreja (Opção 2)"
+        amb_bf.area_piso = 14.25
+        amb_bf.area_parede = 52.00
+        amb_bf.perimetro = 15.10
     if not db.query(Ambiente).filter_by(id=amb_comum_masc_id).first():
         db.add(Ambiente(id=amb_comum_masc_id, projeto_id=masc_id, nome="Área Externa & Descarte (Igreja)", area_piso=0.00, area_parede=0.00, perimetro=0.00))
 
-    # Cenário Masculino
+    # Cenário Fase 2
     cen_masc_id = "cenario-masc-std"
-    if not db.query(Cenario).filter_by(id=cen_masc_id).first():
-        db.add(Cenario(id=cen_masc_id, projeto_id=masc_id, nome="Detalhamento Executivo Oficial (Banheiro Masculino)", ativo=True))
+    cen_bf = db.query(Cenario).filter_by(id=cen_masc_id).first()
+    if not cen_bf:
+        db.add(Cenario(id=cen_masc_id, projeto_id=masc_id, nome="Detalhamento Executivo Oficial (Banheiro Feminino Opção 2)", ativo=True))
+    else:
+        cen_bf.nome = "Detalhamento Executivo Oficial (Banheiro Feminino Opção 2)"
     db.commit()
 
     # Mão de obra Masculino
@@ -631,6 +672,12 @@ def seed_projetos_e_dados_completos(db: Session):
         )
         db.add(mo_2024)
         db.commit()
+
+    # ---------------------------------------------------------
+    # 8. CARGA REAL 04. Rep_NFs (Novembro/2026 + Devolução + Splits CP/BF)
+    # ---------------------------------------------------------
+    from app.db.seed_nfs_nov2026 import seed_novembro_2026_nfs_e_splits
+    seed_novembro_2026_nfs_e_splits(db)
 
     logger.info("=== Hidratação e Migração Completa Concluída com Sucesso! ===")
 

@@ -1,0 +1,47 @@
+{
+  "skill_name": "icenv-edificacao",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Quero iniciar o projeto da Cozinha da ICENV. Gere o esqueleto do contrato geométrico layout_cozinha.json (sala retangular interna de 5,20 m x 3,80 m, pé-direito 2,80 m, paredes de 200 mm, 1 porta P1 de 0,90 m, 1 janela J1 de 1,50 m, quadro elétrico e 3 circuitos) e o checklist de comandos/padrões para criar a prancha R00 no CADCraft seguindo o padrão da igreja.",
+      "expected_output": "Um JSON válido em milímetros com origin_note no canto interno SW (0,0), dimensões 5200x3800 mm, QDC-COZ, circuitos C1..C3, porta P1, janela J1, além de instruções CADCraft com cotas em metros (ex: 5.20, 3.80), escala 1:25 ISO A3 e layers institucionais ICENV.",
+      "files": [],
+      "expectations": [
+        "JSON usa unidade em milímetros (\"unit\": \"mm\") e dimensões 5200 x 3800 mm",
+        "JSON define origin_note no canto interno SW (0,0)",
+        "Nomenclatura padronizada: quadro QDC-COZ, circuitos C1..C3, porta P1 e janela J1",
+        "Checklist especifica texto de cota em metros com 2 casas decimais e ponto (ex: 5.20, 3.80)",
+        "Checklist especifica plotagem ISO A3 em escala 1:25 e cores contrastantes (Color 30 / Color 142)"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Faça uma auditoria de alinhamento entre o projeto 01_Casa_Pastoral (README.md) e o padrão oficial da ICENV. Liste exatamente quais itens já estão conformes e quais divergências de nomenclatura/escala precisam ser corrigidas numa próxima revisão.",
+      "expected_output": "Relatório objetivo comparando 01_Casa_Pastoral/README.md com o padrão ICENV: identifica conformidade da origem local, mas aponta divergências como circuitos CB-1..CB-3 em vez de C1..Cn, ausência de layout_*.json como fonte única de verdade e menção a escala 1:50 na R01 em vez de 1:25.",
+      "files": [
+        "clientes/icenv_2026/01_Projetos_e_Especificacoes/01_Casa_Pastoral/README.md"
+      ],
+      "expectations": [
+        "Identifica conformidade da origem local da Casa Pastoral",
+        "Aponta divergência de nomenclatura dos circuitos CB-1..CB-3 em vez de C1..Cn",
+        "Aponta ausência de arquivo layout_*.json como fonte única de verdade geométrica",
+        "Aponta divergência de escala (1:50 na R01 em vez do padrão 1:25)"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Preciso integrar o projeto do Banheiro Masculino (03_Banheiro_Masculino_Igreja/README.md) com o Banheiro Feminino (02_Banheiro_Feminino_Igreja/layout_opcao2.json). Gere um plano de alinhamento e conferência antes de desenhar as cabines do Masculino, garantindo que coordenadas, cotas, quadros e referências fiquem padronizados.",
+      "expected_output": "Plano técnico verificando a origem compartilhada (0,0) no canto SW do Banheiro Feminino, parede divisória de 230 mm (Y=3020..3250 Leste e Y=4650..4880 Oeste), comprimento total Oeste 7.041 mm (cota 7.04), QDC-BM separado do QDC-BF, circuitos C1..Cn, registros RG/RP, criação de layout_masculino.json antes do DWG/3D, backup em _Backups_DWG e plotagem ISO A3 1:25.",
+      "files": [
+        "clientes/icenv_2026/01_Projetos_e_Especificacoes/03_Banheiro_Masculino_Igreja/README.md",
+        "clientes/icenv_2026/01_Projetos_e_Especificacoes/02_Banheiro_Feminino_Igreja/layout_opcao2.json"
+      ],
+      "expectations": [
+        "Confirma origem compartilhada (0,0) no canto SW do Banheiro Feminino para o bloco BF+BM",
+        "Registra eixos de amarração entre BF e BM (parede divisória 230 mm e comprimento Oeste 7.041 mm / cota 7.04)",
+        "Define quadro QDC-BM separado de QDC-BF, circuitos C1..Cn e registros RG/RP",
+        "Exige criação/atualização do .json antes do DWG/3D e backup prévio em _Backups_DWG/"
+      ]
+    }
+  ]
+}

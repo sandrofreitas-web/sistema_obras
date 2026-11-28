@@ -95,6 +95,9 @@ export interface ItemProjeto {
   observacoes?: string;
   etapaId?: string;
   comprado?: boolean;
+  statusItem?: 'ativo' | 'devolvido' | 'substituido';
+  substituiItemId?: string;
+  motivoDevolucao?: string;
 }
 
 export interface Cenario {
@@ -116,8 +119,22 @@ export interface Ambiente {
   observacoes?: string;
 }
 
+export interface NfAlocacaoFase {
+  id?: string;
+  compraId?: string;
+  projetoId: string;
+  projetoNome?: string;
+  codigoObra?: string;
+  ambienteId?: string;
+  criterioSplit: 'unico' | 'percentual' | 'valor_manual' | 'por_item';
+  percentualAlocado: number;
+  valorAlocado: number;
+  observacoes?: string;
+}
+
 export interface CompraReal {
   id: string;
+  clienteId?: string;
   projetoId: string;
   itemProjetoId?: string;
   descricao: string;
@@ -129,16 +146,46 @@ export interface CompraReal {
   unidade: string;
   valorUnitario: number;
   valorTotal: number;
+  valorTotalNf?: number;
+  valorAlocado?: number;
+  percentualAlocado?: number;
+  fatorRateio?: number;
+  isSplit?: boolean;
+  alocacoes?: NfAlocacaoFase[];
+  tipoDocumento?: 'compra' | 'devolucao_credito';
+  statusFiscal?: 'ativa' | 'devolvida_parcial' | 'devolvida_credito' | 'estornada';
+  creditoUtilizado?: number;
+  compraOrigemId?: string;
+  arquivoRepositorioPath?: string;
   valorPlanejado?: number; // Para cálculo de desvio
   numeroNotaFiscal?: string;
   fotoComprovante?: string;
   formaPagamento: 'pix' | 'cartao_credito' | 'cartao_debito' | 'boleto' | 'transferencia' | 'dinheiro';
+  condicaoPagamento?: 'a_vista' | 'parcelado';
+  quantidadeParcelas?: number;
   status: 'pago' | 'agendado' | 'pendente';
   observacoes?: string;
   chaveAcesso?: string;
   valorFrete?: number;
   valorDesconto?: number;
   itensFaturados?: ItemNotaFiscalExtraido[];
+}
+
+export interface CreditoFornecedor {
+  id: string;
+  clienteId?: string;
+  fornecedorId?: number;
+  fornecedorNome: string;
+  projetoOrigemId?: string;
+  compraOrigemId?: string;
+  compraDevolucaoId?: string;
+  numeroNfOrigem?: string;
+  valorTotal: number;
+  valorUtilizado: number;
+  saldoDisponivel: number;
+  status: 'disponivel' | 'parcial' | 'utilizado' | 'cancelado';
+  observacoes?: string;
+  criadoEm?: string;
 }
 
 export interface ItemNotaFiscalExtraido {
@@ -148,12 +195,17 @@ export interface ItemNotaFiscalExtraido {
   unidade: string;
   valorUnitario: number;
   valorTotal: number;
+  qtdDevolvida?: number;
+  qtdDisponivelDevolucao?: number;
+  valorDevolvido?: number;
+  statusItemCompra?: 'ativo' | 'devolvido_parcial' | 'devolvido';
   codigoProduto?: string;
   ncm?: string;
   categoriaSugerida?: string;
   itemProjetoIdSugerido?: string;
   itemProjetoNomeSugerido?: string;
   confiancaMatching?: number;
+  projetoIdDestino?: string;
 }
 
 export interface NotaFiscalExtraida {
@@ -197,11 +249,45 @@ export interface EtapaObra {
   fotosDiario: FotoDiario[];
 }
 
+export interface Cliente {
+  id: string;
+  nome: string;
+  tipo: 'Institucional' | 'Residencial' | 'Comercial' | 'Pessoal';
+  documento?: string;
+  contatoNome?: string;
+  telefone?: string;
+  email?: string;
+  cidade?: string;
+  observacoes?: string;
+  criadoEm: string;
+}
+
+export interface ProjetoMacro {
+  id: string;
+  clienteId: string;
+  nome: string;
+  descricao?: string;
+  status: 'planejamento' | 'em_andamento' | 'concluido' | 'pausado';
+  pastaDocumentos?: string;
+  dataInicio?: string;
+  dataPrevisao?: string;
+  criadoEm: string;
+}
+
 export interface Projeto {
   id: string;
+  clienteId?: string;
+  projetoMacroId?: string;
+  codigoObra?: string;
   nome: string;
   descricao: string;
   cliente?: string;
+  tipoObra?: string;
+  enderecoObra?: string;
+  responsavelTecnico?: string;
+  mestreObra?: string;
+  regimeContratacao?: string;
+  observacoesTecnicas?: string;
   pastaDocumentos?: string;
   orcamentoMaoObra?: number;
   orcamentoMateriais?: number;

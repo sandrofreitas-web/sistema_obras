@@ -27,6 +27,7 @@ import {
 import { Projeto, EtapaObra, FotoDiario, ItemProjeto, RequisicaoCampo } from '../types';
 import { storageService } from '../services/storageService';
 import { apiService } from '../services/apiService';
+import { getCompraSignedValue } from '../utils/paymentSchedule';
 
 interface MobileCanteiroScreenProps {
   project: Projeto | null;
@@ -82,15 +83,17 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
     }
   };
 
-  // Checkbox local para checklist de conferência de materiais no canteiro
-  const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>(() => {
+  // Checkbox local para checklist de conferência de materiais no canteiro (isolado por project.id)
+  const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
     try {
       const saved = localStorage.getItem(`canteiro_checklist_${project.id}`);
-      return saved ? JSON.parse(saved) : {};
+      setCheckedItems(saved ? JSON.parse(saved) : {});
     } catch {
-      return {};
+      setCheckedItems({});
     }
-  });
+  }, [project.id]);
 
   const toggleCheckItem = (itemId: string) => {
     const next = { ...checkedItems, [itemId]: !checkedItems[itemId] };
@@ -111,9 +114,9 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
   // Etapa ativa da semana
   const etapaAtiva = etapas.find((e) => e.status === 'em_andamento') || etapas[0] || null;
 
-  // Cálculos financeiros consolidados
-  const totalOrcado = project.orcamentoTeto || (project.orcamentoMateriais || 0) + (project.orcamentoMaoObra || 0) || 53825;
-  const totalRealizado = (project.compras || []).reduce((acc, c) => acc + (c.valorTotal || 0), 0);
+  // Cálculos financeiros consolidados (isolados por obra)
+  const totalOrcado = project.orcamentoTeto || (project.orcamentoMateriais || 0) + (project.orcamentoMaoObra || 0);
+  const totalRealizado = (project.compras || []).reduce((acc, c) => acc + getCompraSignedValue(c), 0);
   const percentualFinanceiro = totalOrcado > 0 ? Math.min(Math.round((totalRealizado / totalOrcado) * 100), 100) : 0;
   const saldoDisponivel = Math.max(0, totalOrcado - totalRealizado);
 
@@ -193,7 +196,7 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
               {project.nome}
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              {project.cliente || 'ICENV 2026'} • Frente: Casa Pastoral & Banheiros
+              {project.cliente || 'Cliente não vinculado'} • {project.codigoObra || project.nome}
             </p>
           </div>
           <button

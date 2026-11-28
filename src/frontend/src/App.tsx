@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import { Material, Loja, Projeto, TaxonomiaClasse, ItemFilaOffline, CompraReal } from './types';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Material, Loja, Projeto, TaxonomiaClasse, ItemFilaOffline, CompraReal, Cliente, ProjetoMacro, NfAlocacaoFase, ItemProjeto } from './types';
 import { storageService } from './services/storageService';
-import { apiService } from './services/apiService';
+import { apiService, mapStatusFromApi } from './services/apiService';
+import { CondicaoPagamento } from './utils/paymentSchedule';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { Navigation, TabType } from './components/Navigation';
@@ -22,23 +23,31 @@ import { ProjectsScreen } from './components/ProjectsScreen';
 import { SuppliersScreen } from './components/SuppliersScreen';
 import { NewProjectModal } from './components/NewProjectModal';
 import { MobileCanteiroScreen } from './components/MobileCanteiroScreen';
+import { CockpitScreen } from './components/CockpitScreen';
+import { ObraControlesScreen } from './components/ObraControlesScreen';
+import { ClientsScreen } from './components/ClientsScreen';
+import { NfRepositoryScreen } from './components/NfRepositoryScreen';
+import { NfSplitModal, NfSplitTarget } from './components/NfSplitModal';
+import { DevolucaoCreditoModal, DevolucaoSubmitResult } from './components/DevolucaoCreditoModal';
 
 export default function App() {
   // Global State
   const [materials, setMaterials] = useState<Material[]>([]);
   const [taxonomia, setTaxonomia] = useState<TaxonomiaClasse[]>([]);
   const [lojas, setLojas] = useState<Loja[]>([]);
+  const [clientes, setClientes] = useState<Cliente[]>([]);
+  const [projetosMacro, setProjetosMacro] = useState<ProjetoMacro[]>([]);
   const [projects, setProjects] = useState<Projeto[]>([]);
   const [activeProject, setActiveProject] = useState<Projeto | null>(null);
   const [offlineQueue, setOfflineQueue] = useState<ItemFilaOffline[]>([]);
   const [isOnline, setIsOnline] = useState<boolean>(true);
 
-  // Active navigation tab (Canteiro no Mobile, Cockpit Executivo no Desktop)
+  // Active navigation tab (Canteiro no Mobile, Cockpit Cliente/Obras no Desktop)
   const [currentTab, setCurrentTab] = useState<TabType>(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       return 'canteiro';
     }
-    return 'dashboard';
+    return 'cockpit';
   });
 
   // Modo de Edição habilitado / bloqueado
@@ -53,6 +62,13 @@ export default function App() {
   const [isOfflineQueueModalOpen, setIsOfflineQueueModalOpen] = useState(false);
   const [isPrintBudgetModalOpen, setIsPrintBudgetModalOpen] = useState(false);
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
+  const [splitModalTarget, setSplitModalTarget] = useState<NfSplitTarget | null>(null);
+  const [devolucaoModalTarget, setDevolucaoModalTarget] = useState<{
+    compra: CompraReal;
+    itemId?: string | null;
+  } | null>(null);
+  const [repoRefreshKey, setRepoRefreshKey] = useState<number>(0);
+  const [repoClienteIdFilter, setRepoClienteIdFilter] = useState<string | null>(null);
 
 
   // Initialize and load data on mount
@@ -88,35 +104,147 @@ export default function App() {
       let hasChanges = false;
 
       for (const ac of apiCompras) {
-        const exists = compras.some(
+        const existingIndex = compras.findIndex(
           (c) => c.id === ac.id || (ac.numero_nf && c.numeroNotaFiscal === ac.numero_nf)
         );
-        if (!exists) {
-          const formaPag: CompraReal['formaPagamento'] =
-            ac.forma_pagamento?.toLowerCase().includes('debito') ? 'cartao_debito' :
-            ac.forma_pagamento?.toLowerCase().includes('credito') ? 'cartao_credito' :
-            ac.forma_pagamento?.toLowerCase().includes('pix') ? 'pix' :
-            ac.forma_pagamento?.toLowerCase().includes('boleto') ? 'boleto' : 'dinheiro';
+        const formaPag: CompraReal['formaPagamento'] =
+          ac.forma_pagamento?.toLowerCase().includes('debito') ? 'cartao_debito' :
+          ac.forma_pagamento?.toLowerCase().includes('credito') ? 'cartao_credito' :
+          ac.forma_pagamento?.toLowerCase().includes('pix') ? 'pix' :
+          ac.forma_pagamento?.toLowerCase().includes('boleto') ? 'boleto' :
+          ac.forma_pagamento?.toLowerCase().includes('transfer') ? 'transferencia' : 'dinheiro';
 
+        const qtdParc = Number(ac.quantidade_parcelas || 1);
+        const condPag: CompraReal['condicaoPagamento'] =
+          ac.condicao_pagamento === 'a_vista' || ac.condicao_pagamento === 'parcelado'
+            ? ac.condicao_pagamento
+            : qtdParc > 1 || formaPag === 'cartao_credito' || formaPag === 'boleto'
+            ? 'parcelado'
+            : 'a_vista';
+
+        const mappedAlocacoes: NfAlocacaoFase[] = Array.isArray(ac.alocacoes)
+          ? ac.alocacoes.map((a: any) => ({
+              id: a.id,
+              compraId: a.compra_id,
+              projetoId: a.projeto_id,
+              projetoNome: a.projeto_nome,
+              codigoObra: a.codigo_obra,
+              criterioSplit: a.criterio_split,
+              percentualAlocado: Number(a.percentual_alocado || 100),
+              valorAlocado: Number(a.valor_alocado || 0),
+              observacoes: a.observacoes,
+            }))
+          : [];
+
+        const mappedItens = Array.isArray(ac.itens)
+          ? ac.itens.map((it: any) => ({
+              id: it.id,
+              descricao: it.descricao,
+              quantidade: Number(it.qtd_comprada || 0),
+              unidade: 'un',
+              valorUnitario: Number(it.preco_unitario_real || 0),
+              valorTotal: Number(it.subtotal || 0),
+              qtdDevolvida: Number(it.qtd_devolvida || 0),
+              qtdDisponivelDevolucao:
+                it.qtd_disponivel_devolucao !== undefined
+                  ? Number(it.qtd_disponivel_devolucao)
+                  : Math.max(0, Number(it.qtd_comprada || 0) - Number(it.qtd_devolvida || 0)),
+              valorDevolvido: Number(it.valor_devolvido || 0),
+              statusItemCompra: it.status_item_compra || 'ativo',
+              itemProjetoIdSugerido: it.item_projeto_id || undefined,
+              projetoIdDestino: it.projeto_id || undefined,
+            }))
+          : undefined;
+
+        if (existingIndex === -1) {
           const nova: CompraReal = {
             id: ac.id,
-            projetoId: ac.projeto_id,
+            clienteId: ac.cliente_id || targetProj.clienteId,
+            projetoId: projId,
             descricao: `NF ${ac.numero_nf || 'S/N'} • ${ac.fornecedor_nome}`,
-            categoria: 'Hidráulica',
+            categoria: 'Materiais',
             fornecedorLoja: ac.fornecedor_nome,
             data: ac.data_compra,
             quantidade: 1,
             unidade: 'un',
             valorUnitario: Number(ac.valor_total),
             valorTotal: Number(ac.valor_total),
+            valorTotalNf: Number(ac.valor_total_nf ?? ac.valor_total),
+            valorAlocado: Number(ac.valor_alocado ?? ac.valor_total),
+            percentualAlocado: ac.percentual_alocado !== undefined && ac.percentual_alocado !== null ? Number(ac.percentual_alocado) : 100,
+            fatorRateio: ac.fator_rateio !== undefined ? Number(ac.fator_rateio) : 1,
+            isSplit: Boolean(ac.is_split),
+            alocacoes: mappedAlocacoes,
+            tipoDocumento: ac.tipo_documento || 'compra',
+            statusFiscal: ac.status_fiscal || 'ativa',
+            creditoUtilizado: Number(ac.credito_utilizado || 0),
+            compraOrigemId: ac.compra_origem_id || undefined,
+            valorFrete: Number(ac.valor_frete || 0),
+            valorDesconto: Number(ac.valor_desconto_geral || 0),
+            itensFaturados: mappedItens,
             valorPlanejado: Number(ac.valor_total),
             numeroNotaFiscal: ac.numero_nf || undefined,
             formaPagamento: formaPag,
+            condicaoPagamento: condPag,
+            quantidadeParcelas: condPag === 'a_vista' ? 1 : qtdParc,
             status: 'pago',
             observacoes: ac.observacoes || '',
           };
           compras = [nova, ...compras];
           hasChanges = true;
+        } else {
+          const prev = compras[existingIndex];
+          const nextValor = Number(ac.valor_total);
+          const nextTotalNf = Number(ac.valor_total_nf ?? ac.valor_total);
+          const nextSplit = Boolean(ac.is_split);
+          const nextStatusFiscal = ac.status_fiscal || 'ativa';
+          const nextCreditoUtilizado = Number(ac.credito_utilizado || 0);
+          const nextItensLen = mappedItens?.length || 0;
+          const prevItensDevSum = (prev.itensFaturados || []).reduce(
+            (s, it) => s + Number(it.qtdDevolvida || 0),
+            0
+          );
+          const nextItensDevSum = (mappedItens || []).reduce(
+            (s: number, it: any) => s + Number(it.qtdDevolvida || 0),
+            0
+          );
+          if (
+            prev.valorTotal !== nextValor ||
+            prev.valorTotalNf !== nextTotalNf ||
+            prev.isSplit !== nextSplit ||
+            prev.statusFiscal !== nextStatusFiscal ||
+            (prev.creditoUtilizado || 0) !== nextCreditoUtilizado ||
+            (prev.alocacoes?.length || 0) !== mappedAlocacoes.length ||
+            (nextItensLen > 0 && (prev.itensFaturados?.length || 0) !== nextItensLen) ||
+            Math.abs(prevItensDevSum - nextItensDevSum) > 0.001
+          ) {
+            compras = compras.map((c, idx) =>
+              idx === existingIndex
+                ? {
+                    ...c,
+                    clienteId: ac.cliente_id || c.clienteId || targetProj.clienteId,
+                    valorTotal: nextValor,
+                    valorTotalNf: nextTotalNf,
+                    valorAlocado: Number(ac.valor_alocado ?? nextValor),
+                    percentualAlocado:
+                      ac.percentual_alocado !== undefined && ac.percentual_alocado !== null
+                        ? Number(ac.percentual_alocado)
+                        : c.percentualAlocado,
+                    fatorRateio: ac.fator_rateio !== undefined ? Number(ac.fator_rateio) : c.fatorRateio,
+                    isSplit: nextSplit,
+                    alocacoes: mappedAlocacoes,
+                    tipoDocumento: ac.tipo_documento || c.tipoDocumento,
+                    statusFiscal: nextStatusFiscal,
+                    creditoUtilizado: nextCreditoUtilizado,
+                    compraOrigemId: ac.compra_origem_id || c.compraOrigemId,
+                    valorFrete: Number(ac.valor_frete ?? c.valorFrete ?? 0),
+                    valorDesconto: Number(ac.valor_desconto_geral ?? c.valorDesconto ?? 0),
+                    itensFaturados: mappedItens && mappedItens.length > 0 ? mappedItens : c.itensFaturados,
+                  }
+                : c
+            );
+            hasChanges = true;
+          }
         }
       }
 
@@ -130,10 +258,118 @@ export default function App() {
     }
   };
 
+  const syncBackendPortfolio = async () => {
+    try {
+      const [apiClientes, apiMacros, apiProjetos, cockpit] = await Promise.all([
+        apiService.getClientes(),
+        apiService.getProjetosMacro(),
+        apiService.getProjetos(),
+        apiService.getCockpitDistribuicao(),
+      ]);
+
+      if (apiClientes.length > 0) {
+        apiClientes.forEach((c) => storageService.saveCliente(c));
+        setClientes(storageService.getClientes());
+      }
+
+      if (apiMacros.length > 0) {
+        apiMacros.forEach((m) => storageService.saveProjetoMacro(m));
+        setProjetosMacro(storageService.getProjetosMacro());
+      }
+
+      if (apiProjetos && apiProjetos.length > 0) {
+        const localProjects = storageService.getProjects();
+        const activeId = storageService.getActiveProject()?.id;
+
+        for (const ap of apiProjetos) {
+          const existing = localProjects.find((p) => p.id === ap.id);
+          if (existing) {
+            storageService.saveProject({
+              ...existing,
+              clienteId: ap.cliente_id ?? existing.clienteId,
+              projetoMacroId: ap.projeto_macro_id ?? existing.projetoMacroId,
+              codigoObra: ap.codigo_obra ?? existing.codigoObra,
+              nome: ap.nome || existing.nome,
+              status: mapStatusFromApi(ap.status),
+              tipoObra: ap.tipo_obra ?? existing.tipoObra,
+              enderecoObra: ap.endereco_obra ?? existing.enderecoObra,
+              responsavelTecnico: ap.responsavel_tecnico ?? existing.responsavelTecnico,
+              mestreObra: ap.mestre_obra ?? existing.mestreObra,
+              regimeContratacao: ap.regime_contratacao ?? existing.regimeContratacao,
+              areaTotalM2: ap.area_total_m2 !== undefined ? Number(ap.area_total_m2) : existing.areaTotalM2,
+              contingenciaPercent:
+                ap.contingencia_percent !== undefined
+                  ? Number(ap.contingencia_percent)
+                  : existing.contingenciaPercent,
+              dataInicio: ap.data_inicio ?? existing.dataInicio,
+              dataPrevisao: ap.data_previsao_fim ?? existing.dataPrevisao,
+              orcamentoTeto: ap.orcamento_teto !== undefined ? Number(ap.orcamento_teto) : existing.orcamentoTeto,
+              orcamentoMaoObra:
+                ap.orcamento_mao_obra !== undefined ? Number(ap.orcamento_mao_obra) : existing.orcamentoMaoObra,
+              orcamentoMateriais:
+                ap.orcamento_materiais !== undefined ? Number(ap.orcamento_materiais) : existing.orcamentoMateriais,
+              reservaTecnica:
+                ap.reserva_tecnica !== undefined ? Number(ap.reserva_tecnica) : existing.reservaTecnica,
+              descricao: ap.descricao ?? existing.descricao,
+              observacoesTecnicas: ap.observacoes_tecnicas ?? existing.observacoesTecnicas,
+            });
+          } else {
+            const cenarioStdId = `cenario-${ap.id}-std`;
+            storageService.saveProject({
+              id: ap.id,
+              clienteId: ap.cliente_id ?? undefined,
+              projetoMacroId: ap.projeto_macro_id ?? undefined,
+              codigoObra: ap.codigo_obra ?? undefined,
+              nome: ap.nome,
+              descricao: ap.descricao || '',
+              tipoObra: ap.tipo_obra ?? undefined,
+              enderecoObra: ap.endereco_obra ?? undefined,
+              responsavelTecnico: ap.responsavel_tecnico ?? undefined,
+              mestreObra: ap.mestre_obra ?? undefined,
+              regimeContratacao: ap.regime_contratacao ?? undefined,
+              observacoesTecnicas: ap.observacoes_tecnicas ?? undefined,
+              orcamentoMaoObra: Number(ap.orcamento_mao_obra || 0),
+              orcamentoMateriais: Number(ap.orcamento_materiais || 0),
+              orcamentoTeto: Number(ap.orcamento_teto || 0),
+              reservaTecnica: Number(ap.reserva_tecnica || 0),
+              areaTotalM2: Number(ap.area_total_m2 || 0),
+              dataInicio: ap.data_inicio || new Date().toISOString().split('T')[0],
+              dataPrevisao: ap.data_previsao_fim || new Date().toISOString().split('T')[0],
+              status: mapStatusFromApi(ap.status),
+              contingenciaPercent: Number(ap.contingencia_percent ?? 10),
+              cenarioAtivoId: cenarioStdId,
+              cenarios: [{ id: cenarioStdId, projetoId: ap.id, nome: 'Cenário Executivo Padrão', itens: [] }],
+              ambientes: [],
+              etapas: [],
+              compras: [],
+              criadoEm: new Date().toISOString(),
+              atualizadoEm: new Date().toISOString(),
+            });
+          }
+        }
+
+        const refreshed = storageService.getProjects();
+        setProjects(refreshed);
+        if (activeId) {
+          setActiveProject(refreshed.find((p) => p.id === activeId) || refreshed[0] || null);
+        }
+      }
+
+      if (cockpit) {
+        // Distribuição consultada com sucesso para garantir sincronia do cockpit
+        void cockpit;
+      }
+    } catch (err) {
+      console.warn('Sincronização em background do portfólio com PostgreSQL:', err);
+    }
+  };
+
   const loadAllData = () => {
     const mats = storageService.getMaterials();
     const tax = storageService.getTaxonomia();
     const lj = storageService.getLojas();
+    const clis = storageService.getClientes();
+    const macros = storageService.getProjetosMacro();
     const projs = storageService.getProjects();
     const active = storageService.getActiveProject();
     const queue = storageService.getOfflineQueue();
@@ -141,14 +377,28 @@ export default function App() {
     setMaterials(mats);
     setTaxonomia(tax);
     setLojas(lj);
+    setClientes(clis);
+    setProjetosMacro(macros);
     setProjects(projs);
     setActiveProject(active);
     setOfflineQueue(queue);
+
+    syncBackendPortfolio();
 
     if (active?.id) {
       syncComprasFromBackend(active.id);
     }
   };
+
+  const activeCliente = useMemo(
+    () => clientes.find((c) => c.id === activeProject?.clienteId) || null,
+    [clientes, activeProject?.clienteId]
+  );
+
+  const activeProjetoMacro = useMemo(
+    () => projetosMacro.find((m) => m.id === activeProject?.projetoMacroId) || null,
+    [projetosMacro, activeProject?.projetoMacroId]
+  );
 
   const handleSelectProject = (projectId: string) => {
     storageService.setActiveProjectId(projectId);
@@ -158,8 +408,288 @@ export default function App() {
   };
 
   const handleProjectUpdated = (updated: Projeto) => {
+    storageService.saveProject(updated);
     setActiveProject(updated);
     setProjects(storageService.getProjects());
+    void apiService.updateProjeto(updated.id, updated);
+  };
+
+  const handleSaveCliente = async (cliente: Cliente) => {
+    const isExisting = clientes.some((c) => c.id === cliente.id);
+    storageService.saveCliente(cliente);
+    setClientes(storageService.getClientes());
+    if (isExisting) {
+      await apiService.updateCliente(cliente.id, cliente);
+    } else {
+      await apiService.createCliente(cliente);
+    }
+  };
+
+  const handleCreateProjetoMacro = async (macro: Omit<ProjetoMacro, 'id' | 'criadoEm'>) => {
+    const newMacro: ProjetoMacro = {
+      ...macro,
+      id: `macro-${Date.now()}`,
+      criadoEm: new Date().toISOString(),
+    };
+    storageService.saveProjetoMacro(newMacro);
+    setProjetosMacro(storageService.getProjetosMacro());
+    await apiService.createProjetoMacro(newMacro);
+  };
+
+  const handleSelectObraAndNavigate = (obraId: string, tab: TabType) => {
+    handleSelectProject(obraId);
+    setCurrentTab(tab);
+  };
+
+  const handleOpenSplitFromCompra = (compra: CompraReal) => {
+    setSplitModalTarget({
+      compraId: compra.id,
+      numeroNotaFiscal: compra.numeroNotaFiscal,
+      fornecedorNome: compra.fornecedorLoja,
+      dataCompra: compra.data,
+      valorTotalNf: compra.valorTotalNf ?? compra.valorTotal,
+      alocacoesAtuais: compra.alocacoes,
+      itens: (compra.itensFaturados || []).map((it, idx) => ({
+        id: it.id || `item-${idx}`,
+        descricao: it.descricao,
+        subtotal: it.valorTotal,
+        projetoId: it.projetoIdDestino || compra.projetoId,
+      })),
+    });
+  };
+
+  const handleSplitApplied = (
+    compraId: string,
+    criterio: NfAlocacaoFase['criterioSplit'],
+    alocacoes: NfAlocacaoFase[]
+  ) => {
+    const allProjs = storageService.getProjects();
+    let templateCompra: CompraReal | null = null;
+    for (const p of allProjs) {
+      const found = (p.compras || []).find((c) => c.id === compraId);
+      if (found) {
+        templateCompra = found;
+        break;
+      }
+    }
+
+    const targetMap = new Map(alocacoes.map((a) => [a.projetoId, a]));
+    const isSplit = alocacoes.length > 1;
+    const totalNf =
+      templateCompra?.valorTotalNf ??
+      templateCompra?.valorTotal ??
+      alocacoes.reduce((acc, a) => acc + a.valorAlocado, 0);
+
+    for (const p of allProjs) {
+      const targetAlloc = targetMap.get(p.id);
+      const hasCurrently = (p.compras || []).some((c) => c.id === compraId);
+
+      if (targetAlloc && templateCompra) {
+        const updatedCompra: CompraReal = {
+          ...templateCompra,
+          projetoId: p.id,
+          valorTotal: targetAlloc.valorAlocado,
+          valorUnitario: targetAlloc.valorAlocado,
+          valorTotalNf: totalNf,
+          valorAlocado: targetAlloc.valorAlocado,
+          percentualAlocado: targetAlloc.percentualAlocado,
+          fatorRateio: totalNf > 0 ? targetAlloc.valorAlocado / totalNf : 1,
+          isSplit,
+          alocacoes: alocacoes.map((a) => ({ ...a, criterioSplit: criterio })),
+        };
+        const nextCompras = hasCurrently
+          ? (p.compras || []).map((c) => (c.id === compraId ? updatedCompra : c))
+          : [updatedCompra, ...(p.compras || [])];
+        storageService.saveProject({ ...p, compras: nextCompras });
+      } else if (!targetAlloc && hasCurrently) {
+        storageService.saveProject({
+          ...p,
+          compras: (p.compras || []).filter((c) => c.id !== compraId),
+        });
+      }
+    }
+
+    const refreshed = storageService.getProjects();
+    setProjects(refreshed);
+    const activeId = storageService.getActiveProject()?.id;
+    if (activeId) {
+      setActiveProject(refreshed.find((p) => p.id === activeId) || refreshed[0] || null);
+    }
+  };
+
+  const handleGlobalCompraPaymentUpdated = (
+    compraId: string,
+    updates: {
+      formaPagamento: CompraReal['formaPagamento'];
+      condicaoPagamento: CondicaoPagamento;
+      quantidadeParcelas: number;
+    }
+  ) => {
+    void apiService.updateCompraPagamento(compraId, updates);
+    const allProjs = storageService.getProjects();
+    let changed = false;
+    for (const p of allProjs) {
+      if ((p.compras || []).some((c) => c.id === compraId)) {
+        changed = true;
+        storageService.saveProject({
+          ...p,
+          compras: (p.compras || []).map((c) =>
+            c.id === compraId
+              ? {
+                  ...c,
+                  formaPagamento: updates.formaPagamento,
+                  condicaoPagamento: updates.condicaoPagamento,
+                  quantidadeParcelas: updates.quantidadeParcelas,
+                }
+              : c
+          ),
+        });
+      }
+    }
+    if (changed) {
+      const refreshed = storageService.getProjects();
+      setProjects(refreshed);
+      const activeId = storageService.getActiveProject()?.id;
+      if (activeId) {
+        setActiveProject(refreshed.find((p) => p.id === activeId) || refreshed[0] || null);
+      }
+    }
+  };
+
+  const handleDevolucaoSuccess = (result: DevolucaoSubmitResult) => {
+    const allProjs = storageService.getProjects();
+    const targetItemSet = new Set(result.itemProjetoIds || []);
+    const returnedItensById = new Map((result.itens || []).map((i) => [i.itemCompraId, i]));
+    const nextItemStatus: ItemProjeto['statusItem'] =
+      result.modalidade === 'credito_loja' ? 'substituido' : 'devolvido';
+    const affectedProjIds: string[] = [];
+
+    for (const p of allProjs) {
+      const origCompra = (p.compras || []).find((c) => c.id === result.compraOrigemId);
+      const hasItems = (p.cenarios || []).some((cen) =>
+        (cen.itens || []).some((it) => targetItemSet.has(it.id))
+      );
+      if (!origCompra && !hasItems) continue;
+
+      // Coleta vínculos WBS de itens da NF devolvidos integralmente
+      if (origCompra?.itensFaturados) {
+        origCompra.itensFaturados.forEach((inf) => {
+          const matched = inf.id ? returnedItensById.get(inf.id) : undefined;
+          if (matched && inf.itemProjetoIdSugerido) {
+            const disp = inf.qtdDisponivelDevolucao ?? Math.max(0, inf.quantidade - (inf.qtdDevolvida || 0));
+            if (matched.qtdDevolvida >= disp - 0.01) {
+              targetItemSet.add(inf.itemProjetoIdSugerido);
+            }
+          }
+        });
+      }
+
+      affectedProjIds.push(p.id);
+      let nextCompras = p.compras || [];
+      if (origCompra) {
+        const origTotal = Number(origCompra.valorTotalNf ?? origCompra.valorTotal ?? 0);
+        const isParcial =
+          result.backendResponse?.status_fiscal_compra === 'devolvida_parcial' ||
+          (!result.backendResponse && result.valorDevolucao < origTotal - 0.02);
+        const nextStatusFiscal: CompraReal['statusFiscal'] = isParcial
+          ? 'devolvida_parcial'
+          : result.modalidade === 'credito_loja'
+          ? 'devolvida_credito'
+          : 'estornada';
+
+        const devId =
+          result.backendResponse?.compra_devolucao_id ||
+          `dev-${result.compraOrigemId}-${Date.now()}`;
+        const devDoc: CompraReal = {
+          id: devId,
+          clienteId: origCompra.clienteId || p.clienteId,
+          projetoId: p.id,
+          descricao: `Devolução (${origCompra.numeroNotaFiscal || origCompra.id})${
+            result.motivo ? ` • ${result.motivo}` : ''
+          }`,
+          categoria: origCompra.categoria || 'Materiais',
+          fornecedorLoja: origCompra.fornecedorLoja,
+          data: result.dataDevolucao,
+          quantidade: 1,
+          unidade: 'un',
+          valorUnitario: result.valorDevolucao,
+          valorTotal: result.valorDevolucao,
+          valorTotalNf: result.valorDevolucao,
+          valorPlanejado: 0,
+          numeroNotaFiscal: result.numeroDocDevolucao || `DEV-${origCompra.numeroNotaFiscal || ''}`,
+          formaPagamento: origCompra.formaPagamento,
+          condicaoPagamento: 'a_vista',
+          quantidadeParcelas: 1,
+          status: 'pago',
+          tipoDocumento: 'devolucao_credito',
+          statusFiscal: 'ativa',
+          compraOrigemId: origCompra.id,
+          observacoes: result.motivo,
+        };
+        nextCompras = [
+          devDoc,
+          ...nextCompras
+            .filter((c) => c.id !== devId)
+            .map((c) => {
+              if (c.id !== result.compraOrigemId) return c;
+              const updatedItensFat = (c.itensFaturados || []).map((inf) => {
+                const reqIt = inf.id ? returnedItensById.get(inf.id) : undefined;
+                if (!reqIt) return inf;
+                const novaQtdDev = Math.min(inf.quantidade, (inf.qtdDevolvida || 0) + reqIt.qtdDevolvida);
+                const novaDisp = Math.max(0, inf.quantidade - novaQtdDev);
+                return {
+                  ...inf,
+                  qtdDevolvida: novaQtdDev,
+                  qtdDisponivelDevolucao: novaDisp,
+                  statusItemCompra: (novaDisp <= 0.01 ? 'devolvido' : 'devolvido_parcial') as
+                    | 'ativo'
+                    | 'devolvido_parcial'
+                    | 'devolvido',
+                };
+              });
+              return {
+                ...c,
+                statusFiscal: nextStatusFiscal,
+                itensFaturados: updatedItensFat.length > 0 ? updatedItensFat : c.itensFaturados,
+              };
+            }),
+        ];
+      }
+
+      const nextCenarios =
+        targetItemSet.size > 0
+          ? p.cenarios.map((cen) => ({
+              ...cen,
+              itens: cen.itens.map((it) =>
+                targetItemSet.has(it.id)
+                  ? {
+                      ...it,
+                      statusItem: nextItemStatus,
+                      motivoDevolucao: result.motivo || 'Devolvido / Substituído',
+                    }
+                  : it
+              ),
+            }))
+          : p.cenarios;
+
+      storageService.saveProject({
+        ...p,
+        compras: nextCompras,
+        cenarios: nextCenarios,
+        atualizadoEm: new Date().toISOString(),
+      });
+    }
+
+    const refreshed = storageService.getProjects();
+    setProjects(refreshed);
+    const activeId = storageService.getActiveProject()?.id;
+    if (activeId) {
+      setActiveProject(refreshed.find((p) => p.id === activeId) || refreshed[0] || null);
+    }
+    setRepoRefreshKey((k) => k + 1);
+    affectedProjIds.forEach((pid) => {
+      void syncComprasFromBackend(pid);
+    });
   };
 
   const handleSaveMaterial = (newMaterial: Material) => {
@@ -188,6 +718,9 @@ export default function App() {
         <Sidebar
           currentTab={currentTab}
           onSelectTab={setCurrentTab}
+          activeProject={activeProject}
+          activeCliente={activeCliente}
+          activeProjetoMacro={activeProjetoMacro}
           isOnline={isOnline}
           offlineQueue={offlineQueue}
           onOpenOfflineQueue={() => setIsOfflineQueueModalOpen(true)}
@@ -198,10 +731,14 @@ export default function App() {
       <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
         {/* Header Superior de Contexto da Obra */}
         <Header
+          currentTab={currentTab}
           activeProject={activeProject}
+          activeCliente={activeCliente}
+          activeProjetoMacro={activeProjetoMacro}
           projects={projects}
           onSelectProject={handleSelectProject}
           onOpenNewProject={() => setIsNewProjectModalOpen(true)}
+          onNavigateTab={setCurrentTab}
           isOnline={isOnline}
           offlineQueue={offlineQueue}
           onOpenOfflineQueue={() => setIsOfflineQueueModalOpen(true)}
@@ -212,6 +749,70 @@ export default function App() {
 
         {/* Área de Trabalho Central 100% Fluida */}
         <main className="flex-1 flex flex-col overflow-hidden relative">
+          {currentTab === 'cockpit' && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
+              <CockpitScreen
+                clientes={clientes}
+                projetosMacro={projetosMacro}
+                obras={projects}
+                activeObraId={activeProject?.id || null}
+                onSelectObraAndNavigate={handleSelectObraAndNavigate}
+                onOpenNewObra={() => setIsNewProjectModalOpen(true)}
+                onCreateProjetoMacro={handleCreateProjetoMacro}
+                onNavigateTab={setCurrentTab}
+                onOpenClienteRepoNfs={(cliId) => {
+                  setRepoClienteIdFilter(cliId);
+                  setCurrentTab('repositorio_nfs');
+                }}
+              />
+            </div>
+          )}
+
+          {currentTab === 'repositorio_nfs' && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
+              <NfRepositoryScreen
+                clientes={clientes}
+                obras={projects}
+                activeClienteId={repoClienteIdFilter || activeCliente?.id || null}
+                onOpenIngestNF={() => setIsInvoiceIngestionModalOpen(true)}
+                onSelectObraAndNavigate={handleSelectObraAndNavigate}
+                onCompraPaymentUpdated={handleGlobalCompraPaymentUpdated}
+                onSplitApplied={handleSplitApplied}
+                onOpenDevolucaoModal={(compra, itemId) =>
+                  setDevolucaoModalTarget({ compra, itemId: itemId || null })
+                }
+                onCreditoApplied={() => {
+                  projects.forEach((p) => void syncComprasFromBackend(p.id));
+                  setRepoRefreshKey((k) => k + 1);
+                }}
+                refreshSignal={repoRefreshKey}
+              />
+            </div>
+          )}
+
+          {currentTab === 'obra_controles' && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
+              <ObraControlesScreen
+                obra={activeProject}
+                clientes={clientes}
+                projetosMacro={projetosMacro}
+                onSaveObra={handleProjectUpdated}
+                onNavigateTab={setCurrentTab}
+              />
+            </div>
+          )}
+
+          {currentTab === 'clientes' && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
+              <ClientsScreen
+                clientes={clientes}
+                projetosMacro={projetosMacro}
+                obras={projects}
+                onSaveCliente={handleSaveCliente}
+              />
+            </div>
+          )}
+
           {currentTab === 'canteiro' && (
             <div className="flex-1 overflow-y-auto p-3 sm:p-6 w-full">
               <MobileCanteiroScreen
@@ -226,8 +827,14 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <ExecutiveDashboardScreen
                 project={activeProject}
+                obras={projects}
                 onOpenPrintBudget={() => setIsPrintBudgetModalOpen(true)}
                 onNavigateTab={(tab) => setCurrentTab(tab)}
+                onProjectUpdated={handleProjectUpdated}
+                onOpenSplitModal={handleOpenSplitFromCompra}
+                onOpenDevolucaoModal={(compra, itemId) =>
+                  setDevolucaoModalTarget({ compra, itemId: itemId || null })
+                }
               />
             </div>
           )}
@@ -235,7 +842,8 @@ export default function App() {
           {currentTab === 'plantas' && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <BlueprintsScreen
-                projetoNome={activeProject?.nome || 'Reforma ICENV 2026'}
+                projetoId={activeProject?.id}
+                projetoNome={activeProject?.nome}
               />
             </div>
           )}
@@ -273,9 +881,14 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <ExecutionScreen
                 project={activeProject}
+                obras={projects}
                 onOpenRegisterPurchase={() => setIsRegisterPurchaseModalOpen(true)}
                 onOpenIngestNF={() => setIsInvoiceIngestionModalOpen(true)}
                 onProjectUpdated={handleProjectUpdated}
+                onOpenSplitModal={handleOpenSplitFromCompra}
+                onOpenDevolucaoModal={(compra, itemId) =>
+                  setDevolucaoModalTarget({ compra, itemId: itemId || null })
+                }
               />
             </div>
           )}
@@ -385,7 +998,41 @@ export default function App() {
         isOpen={isInvoiceIngestionModalOpen}
         onClose={() => setIsInvoiceIngestionModalOpen(false)}
         activeProject={activeProject}
+        clientProjects={projects}
         onProjectUpdated={handleProjectUpdated}
+        onMultiProjectUpdated={() => {
+          const refreshed = storageService.getProjects();
+          setProjects(refreshed);
+          const activeId = storageService.getActiveProject()?.id;
+          if (activeId) {
+            setActiveProject(refreshed.find((p) => p.id === activeId) || refreshed[0] || null);
+          }
+        }}
+      />
+
+      {/* Modal de Split de Nota Fiscal entre Fases do Cliente */}
+      <NfSplitModal
+        isOpen={Boolean(splitModalTarget)}
+        onClose={() => setSplitModalTarget(null)}
+        target={splitModalTarget}
+        obrasCliente={projects.filter(
+          (p) => !activeProject?.clienteId || p.clienteId === activeProject.clienteId
+        )}
+        onSplitSaved={handleSplitApplied}
+      />
+
+      {/* Modal de Devolução & Crédito para Substituição */}
+      <DevolucaoCreditoModal
+        isOpen={Boolean(devolucaoModalTarget)}
+        onClose={() => setDevolucaoModalTarget(null)}
+        compra={devolucaoModalTarget?.compra || null}
+        preselectedItemId={devolucaoModalTarget?.itemId || null}
+        projectItems={
+          activeProject?.cenarios?.find((c) => c.id === activeProject.cenarioAtivoId)?.itens ||
+          activeProject?.cenarios?.[0]?.itens ||
+          []
+        }
+        onSuccess={handleDevolucaoSuccess}
       />
 
       {/* New Project Creation Modal */}

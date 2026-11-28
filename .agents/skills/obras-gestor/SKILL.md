@@ -3,9 +3,15 @@ name: obras-gestor
 description: Skill completa de operação agêntica para o gestor e arquiteto de obras civis. Permite dimensionamento paramétrico com perdas técnicas (+10%), emissão de listas de compras pautadas A4 para balcão, ingestão de faturas/compras reais, controle e versionamento de pranchas (R00, R01) e processamento de mensagens de canteiro do WhatsApp via N8N.
 ---
 
-# 🏗️ Skill: Obras Gestor (v2.0)
+# 🏗️ Skill: Obras Gestor (v3.1)
 
-Esta skill orienta o Agente de IA para a operação diária do **Sistema de Obras**, permitindo executar requisições operacionais via Terminal CLI, IDE e Chat, mantendo o repositório como a fonte única da verdade (Single Source of Truth).
+Esta skill orienta o Agente de IA para a operação diária do **Sistema de Obras**, permitindo executar requisições operacionais via Terminal CLI, IDE e Chat, mantendo o repositório e o PostgreSQL como fonte única da verdade (Single Source of Truth), em conformidade com `.agents/rules/obras-gestor.md`.
+
+### Arquitetura de Escopo (v3.1)
+* **Hierarquia em 3 Níveis:** `Cliente → Projeto (ProjetoMacro) → Obras (Projeto)`.
+* **Isolamento por Obra (`projeto_id`):** Todas as operações de Engenharia (`plantas`), Planejamento (`etapas`), Canteiro (`requisicoes`), Orçamentos WBS e Compras (`compras`) devem permanecer estritamente vinculadas ao `projeto_id` da obra ativa, sem fallbacks globais ou compartilhamento acidental entre obras.
+* **Áreas Comuns Separadas:** *Clientes*, *Catálogo de Insumos*, *Lojas & Fornecedores* e *Taxonomia & SINAPI* são compartilhados entre obras.
+* **Ambiente Docker Dev vs. Drive Canônico:** Desenvolver e validar no espelho NTFS (`C:\Docker\projects\sistema_de_obras`, `docker-compose.dev.yml`, portas `3080`/`8080`/`5435`) e sincronizar com o Drive canônico via `dev-sync.ps1` (`-Direction to-dev` / `-Direction to-drive`).
 
 ---
 

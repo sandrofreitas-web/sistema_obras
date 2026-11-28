@@ -9,6 +9,8 @@ from app.models.entities import (
     Categoria,
     Material,
     PrecoCaptura,
+    Cliente,
+    ProjetoMacro,
     Projeto,
     PlantaProjeto,
     VersaoPlanta,
@@ -110,5 +112,64 @@ def run_seeds(db: Session):
     # 4. Hidratação Completa e Canônica de Projetos (Pastoral, Masculino e 2024 Benchmarking)
     from app.db.seed_projetos_completo import seed_projetos_e_dados_completos
     seed_projetos_e_dados_completos(db)
+
+    # 5. Seed de Cliente & Projeto Agrupador (Hierarquia Cliente -> Projeto -> Obras)
+    cli_icenv = db.query(Cliente).filter_by(id="cli-icenv").first()
+    if not cli_icenv:
+        cli_icenv = Cliente(
+            id="cli-icenv",
+            nome="Igreja Cristã Evangélica Nova Vida (ICENV)",
+            tipo="Institucional",
+            cidade="São Paulo - SP",
+            contato_nome="Diretoria & Administração ICENV",
+            observacoes="Cliente institucional com programa de reformas sanitárias e ampliação predial.",
+        )
+        db.add(cli_icenv)
+        db.commit()
+
+    macro_2026 = db.query(ProjetoMacro).filter_by(id="macro-icenv-2026").first()
+    if not macro_2026:
+        macro_2026 = ProjetoMacro(
+            id="macro-icenv-2026",
+            cliente_id="cli-icenv",
+            nome="Reforma & Expansão Sanitária ICENV 2026",
+            descricao="Programa integrado de modernização hidráulica, elétrica e acabamentos da Casa Pastoral e Bloco Sanitário.",
+            status="Em Andamento",
+        )
+        db.add(macro_2026)
+        db.commit()
+
+    obra_defaults = {
+        "proj-icenv-pastoral": {
+            "codigo_obra": "OBRA-01",
+            "tipo_obra": "Reforma Sanitária & Alvenaria",
+            "endereco_obra": "Casa Pastoral — Complexo ICENV",
+            "responsavel_tecnico": "Sandro Almeida",
+            "mestre_obra": "Wagner",
+            "regime_contratacao": "Empreitada Mão de Obra + Compra Direta",
+            "area_total_m2": 3.3,
+        },
+        "proj-icenv-masculino": {
+            "codigo_obra": "OBRA-02",
+            "tipo_obra": "Reforma Sanitária Coletiva (Feminino Opção 2)",
+            "endereco_obra": "Templo Principal — Banheiro Feminino (Opção 2)",
+            "responsavel_tecnico": "Sandro Almeida",
+            "mestre_obra": "Wagner",
+            "regime_contratacao": "Empreitada Mão de Obra + Compra Direta",
+            "area_total_m2": 14.25,
+        },
+    }
+    for proj_id, meta in obra_defaults.items():
+        proj_obj = db.query(Projeto).filter_by(id=proj_id).first()
+        if proj_obj:
+            if not proj_obj.cliente_id:
+                proj_obj.cliente_id = "cli-icenv"
+            if not proj_obj.projeto_macro_id:
+                proj_obj.projeto_macro_id = "macro-icenv-2026"
+            for field, val in meta.items():
+                if not getattr(proj_obj, field, None):
+                    setattr(proj_obj, field, val)
+    db.commit()
+    logger.info("Seed de Hierarquia Cliente -> Projeto -> Obras aplicado.")
 
 

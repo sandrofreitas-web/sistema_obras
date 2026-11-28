@@ -1,0 +1,79 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: obras_dev_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-obras_db}
+      POSTGRES_USER: ${POSTGRES_USER:-obras_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-obras_secure_pass_2026}
+    ports:
+      - "${DB_PORT:-5435}:5432"
+    volumes:
+      - obras_dev_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-obras_user} -d ${POSTGRES_DB:-obras_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - obras_dev_network
+
+  backend:
+    build:
+      context: .
+      dockerfile: src/backend/Dockerfile
+    container_name: obras_dev_backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-obras_user}:${POSTGRES_PASSWORD:-obras_secure_pass_2026}@db:5432/${POSTGRES_DB:-obras_db}
+      ENVIRONMENT: development
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      PORT: 8000
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    ports:
+      - "${BACKEND_PORT:-8080}:8000"
+    volumes:
+      - ./src/backend:/app
+      - ./data:/data
+      - ./clientes:/clientes:ro
+      - obras_dev_uploads:/app/uploads
+    networks:
+      - obras_dev_network
+
+  frontend:
+    build:
+      context: .
+      dockerfile: src/frontend/Dockerfile
+    container_name: obras_dev_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      VITE_API_URL: http://localhost:${BACKEND_PORT:-8080}
+      CHOKIDAR_USEPOLLING: "true"
+      WATCHPACK_POLLING: "true"
+    ports:
+      - "${FRONTEND_PORT:-3080}:5173"
+    volumes:
+      - ./src/frontend:/app
+      - obras_dev_node_modules:/app/node_modules
+    networks:
+      - obras_dev_network
+
+volumes:
+  obras_dev_pgdata:
+    name: obras_dev_pgdata
+  obras_dev_uploads:
+    name: obras_dev_uploads
+  obras_dev_node_modules:
+    name: obras_dev_node_modules
+
+networks:
+  obras_dev_network:
+    name: obras_dev_network
+    driver: bridge

@@ -60,7 +60,7 @@ export const SuppliersScreen: React.FC<SuppliersScreenProps> = ({
         telefone: '(11) 3404-4000',
         status: 'Homologado',
         historico2024: 5808.48,
-        volume2026: 10661.79, // 3.261,79 + 6.536,46 + 863,54
+        volume2026: 10761.79, // 3.261,79 + 6.636,46 + 863,54
         comprasCount: 3,
       },
       {

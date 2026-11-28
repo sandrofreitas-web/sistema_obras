@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 
 from app.core.database import get_db
 from app.models.entities import (
+    Cliente,
+    ProjetoMacro,
     Projeto,
     Ambiente,
     Cenario,
@@ -18,17 +20,75 @@ from app.models.entities import (
     PlantaProjeto,
     VersaoPlanta,
     Compra,
+    NfAlocacaoFase,
     ItemCompra,
     Fornecedor,
 )
+from app.services.nf_split_service import get_projeto_compras_valor, serialize_alocacoes_compra, signed_nf_value
+from app.services.devolucao_service import marcar_item_projeto_status
+from app.api.schemas import ItemProjetoStatusIn
 
 router = APIRouter()
 
 
-class ProjetoCreateIn(BaseModel):
+class ClienteCreateIn(BaseModel):
     id: Optional[str] = None
     nome: str
+    tipo: Optional[str] = "Institucional"
+    documento: Optional[str] = None
+    contato_nome: Optional[str] = None
+    telefone: Optional[str] = None
+    email: Optional[str] = None
+    cidade: Optional[str] = None
+    observacoes: Optional[str] = None
+
+
+class ClienteUpdateIn(BaseModel):
+    nome: Optional[str] = None
+    tipo: Optional[str] = None
+    documento: Optional[str] = None
+    contato_nome: Optional[str] = None
+    telefone: Optional[str] = None
+    email: Optional[str] = None
+    cidade: Optional[str] = None
+    observacoes: Optional[str] = None
+
+
+class ProjetoMacroCreateIn(BaseModel):
+    id: Optional[str] = None
+    cliente_id: str
+    nome: str
+    descricao: Optional[str] = None
+    status: Optional[str] = "Em Andamento"
+    pasta_documentos: Optional[str] = None
+    data_inicio: Optional[date] = None
+    data_previsao_fim: Optional[date] = None
+
+
+class ProjetoMacroUpdateIn(BaseModel):
+    cliente_id: Optional[str] = None
+    nome: Optional[str] = None
+    descricao: Optional[str] = None
+    status: Optional[str] = None
+    pasta_documentos: Optional[str] = None
+    data_inicio: Optional[date] = None
+    data_previsao_fim: Optional[date] = None
+
+
+class ProjetoCreateIn(BaseModel):
+    id: Optional[str] = None
+    cliente_id: Optional[str] = None
+    projeto_macro_id: Optional[str] = None
+    codigo_obra: Optional[str] = None
+    nome: str
     status: Optional[str] = "Planejamento"
+    tipo_obra: Optional[str] = None
+    endereco_obra: Optional[str] = None
+    responsavel_tecnico: Optional[str] = None
+    mestre_obra: Optional[str] = None
+    regime_contratacao: Optional[str] = None
+    area_total_m2: Optional[float] = 0.0
+    contingencia_percent: Optional[float] = 10.0
     data_inicio: Optional[date] = None
     data_previsao_fim: Optional[date] = None
     orcamento_teto: Optional[float] = 0.0
@@ -36,11 +96,22 @@ class ProjetoCreateIn(BaseModel):
     orcamento_materiais: Optional[float] = 0.0
     reserva_tecnica: Optional[float] = 0.0
     descricao: Optional[str] = None
+    observacoes_tecnicas: Optional[str] = None
 
 
 class ProjetoUpdateIn(BaseModel):
+    cliente_id: Optional[str] = None
+    projeto_macro_id: Optional[str] = None
+    codigo_obra: Optional[str] = None
     nome: Optional[str] = None
     status: Optional[str] = None
+    tipo_obra: Optional[str] = None
+    endereco_obra: Optional[str] = None
+    responsavel_tecnico: Optional[str] = None
+    mestre_obra: Optional[str] = None
+    regime_contratacao: Optional[str] = None
+    area_total_m2: Optional[float] = None
+    contingencia_percent: Optional[float] = None
     data_inicio: Optional[date] = None
     data_previsao_fim: Optional[date] = None
     orcamento_teto: Optional[float] = None
@@ -48,6 +119,7 @@ class ProjetoUpdateIn(BaseModel):
     orcamento_materiais: Optional[float] = None
     reserva_tecnica: Optional[float] = None
     descricao: Optional[str] = None
+    observacoes_tecnicas: Optional[str] = None
 
 
 class ItemProjetoCreateIn(BaseModel):
@@ -84,13 +156,11 @@ def list_projetos(db: Session = Depends(get_db)):
         if cenario_ativo:
             total_itens = db.query(ItemProjeto).filter_by(cenario_id=cenario_ativo.id).count()
 
-        # Compras vinculadas
-        compras_totais = (
-            db.query(func.coalesce(func.sum(Compra.valor_total), 0))
-            .filter_by(projeto_id=p.id)
-            .scalar()
-        )
-        total_compras_count = db.query(Compra).filter_by(projeto_id=p.id).count()
+        # Compras vinculadas (considerando alocações / splits por fase)
+        compras_totais = get_projeto_compras_valor(db, p.id)
+        total_compras_count = db.query(NfAlocacaoFase).filter_by(projeto_id=p.id).count()
+        if total_compras_count == 0:
+            total_compras_count = db.query(Compra).filter_by(projeto_id=p.id).count()
 
         # Média de conclusão das etapas
         etapas = db.query(EtapaObra).filter_by(projeto_id=p.id).all()
@@ -100,8 +170,18 @@ def list_projetos(db: Session = Depends(get_db)):
 
         resultado.append({
             "id": p.id,
+            "cliente_id": p.cliente_id,
+            "projeto_macro_id": p.projeto_macro_id,
+            "codigo_obra": p.codigo_obra,
             "nome": p.nome,
             "status": p.status,
+            "tipo_obra": p.tipo_obra,
+            "endereco_obra": p.endereco_obra,
+            "responsavel_tecnico": p.responsavel_tecnico,
+            "mestre_obra": p.mestre_obra,
+            "regime_contratacao": p.regime_contratacao,
+            "area_total_m2": float(p.area_total_m2 or 0),
+            "contingencia_percent": float(p.contingencia_percent or 10),
             "data_inicio": str(p.data_inicio) if p.data_inicio else None,
             "data_previsao_fim": str(p.data_previsao_fim) if p.data_previsao_fim else None,
             "orcamento_teto": float(p.orcamento_teto or 0),
@@ -109,6 +189,7 @@ def list_projetos(db: Session = Depends(get_db)):
             "orcamento_materiais": float(p.orcamento_materiais or 0),
             "reserva_tecnica": float(p.reserva_tecnica or 0),
             "descricao": p.descricao,
+            "observacoes_tecnicas": p.observacoes_tecnicas,
             "total_ambientes": total_amb,
             "total_itens_wbs": total_itens,
             "total_compras_count": total_compras_count,
@@ -117,6 +198,154 @@ def list_projetos(db: Session = Depends(get_db)):
         })
 
     return resultado
+
+
+# ============================================================================
+# CLIENTES & PROJETOS MACRO (3 NÍVEIS: CLIENTE -> PROJETO -> OBRAS)
+# ============================================================================
+
+@router.get("/clientes")
+def list_clientes(db: Session = Depends(get_db)):
+    clientes = db.query(Cliente).order_by(Cliente.nome).all()
+    return [
+        {
+            "id": c.id,
+            "nome": c.nome,
+            "tipo": c.tipo,
+            "documento": c.documento,
+            "contato_nome": c.contato_nome,
+            "telefone": c.telefone,
+            "email": c.email,
+            "cidade": c.cidade,
+            "observacoes": c.observacoes,
+            "criado_em": str(c.criado_em) if c.criado_em else None,
+        }
+        for c in clientes
+    ]
+
+
+@router.post("/clientes")
+def create_cliente(payload: ClienteCreateIn, db: Session = Depends(get_db)):
+    novo_id = payload.id or f"cli-{int(datetime.utcnow().timestamp())}"
+    if db.query(Cliente).filter_by(id=novo_id).first():
+        raise HTTPException(status_code=400, detail="Cliente com este ID já existe")
+    cli = Cliente(
+        id=novo_id,
+        nome=payload.nome,
+        tipo=payload.tipo or "Institucional",
+        documento=payload.documento,
+        contato_nome=payload.contato_nome,
+        telefone=payload.telefone,
+        email=payload.email,
+        cidade=payload.cidade,
+        observacoes=payload.observacoes,
+    )
+    db.add(cli)
+    db.commit()
+    return {"status": "sucesso", "cliente_id": cli.id}
+
+
+@router.put("/clientes/{cliente_id}")
+def update_cliente(cliente_id: str, payload: ClienteUpdateIn, db: Session = Depends(get_db)):
+    cli = db.query(Cliente).filter_by(id=cliente_id).first()
+    if not cli:
+        raise HTTPException(status_code=404, detail="Cliente não encontrado")
+    for field in ["nome", "tipo", "documento", "contato_nome", "telefone", "email", "cidade", "observacoes"]:
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(cli, field, val)
+    db.commit()
+    return {"status": "sucesso"}
+
+
+@router.get("/projetos-macro")
+def list_projetos_macro(cliente_id: Optional[str] = None, db: Session = Depends(get_db)):
+    query = db.query(ProjetoMacro)
+    if cliente_id:
+        query = query.filter_by(cliente_id=cliente_id)
+    macros = query.order_by(ProjetoMacro.nome).all()
+    return [
+        {
+            "id": m.id,
+            "cliente_id": m.cliente_id,
+            "nome": m.nome,
+            "descricao": m.descricao,
+            "status": m.status,
+            "pasta_documentos": m.pasta_documentos,
+            "data_inicio": str(m.data_inicio) if m.data_inicio else None,
+            "data_previsao_fim": str(m.data_previsao_fim) if m.data_previsao_fim else None,
+        }
+        for m in macros
+    ]
+
+
+@router.post("/projetos-macro")
+def create_projeto_macro(payload: ProjetoMacroCreateIn, db: Session = Depends(get_db)):
+    novo_id = payload.id or f"macro-{int(datetime.utcnow().timestamp())}"
+    if db.query(ProjetoMacro).filter_by(id=novo_id).first():
+        raise HTTPException(status_code=400, detail="Projeto macro com este ID já existe")
+    macro = ProjetoMacro(
+        id=novo_id,
+        cliente_id=payload.cliente_id,
+        nome=payload.nome,
+        descricao=payload.descricao,
+        status=payload.status or "Em Andamento",
+        pasta_documentos=payload.pasta_documentos,
+        data_inicio=payload.data_inicio,
+        data_previsao_fim=payload.data_previsao_fim,
+    )
+    db.add(macro)
+    db.commit()
+    return {"status": "sucesso", "projeto_macro_id": macro.id}
+
+
+@router.get("/cockpit/distribuicao")
+def get_cockpit_distribuicao(db: Session = Depends(get_db)):
+    """Retorna a árvore consolidada Cliente -> Projeto -> Obras para o Cockpit Executivo."""
+    clientes = db.query(Cliente).order_by(Cliente.nome).all()
+    macros = db.query(ProjetoMacro).all()
+    obras = db.query(Projeto).all()
+
+    obras_por_macro: Dict[str, List[Dict[str, Any]]] = {}
+    for o in obras:
+        compras_totais = get_projeto_compras_valor(db, o.id)
+        etapas = db.query(EtapaObra).filter_by(projeto_id=o.id).all()
+        avg_conclusao = round(sum(e.percentual_concluido or 0 for e in etapas) / len(etapas), 1) if etapas else 0.0
+        key = o.projeto_macro_id or "__sem_projeto__"
+        obras_por_macro.setdefault(key, []).append({
+            "id": o.id,
+            "codigo_obra": o.codigo_obra,
+            "nome": o.nome,
+            "status": o.status,
+            "tipo_obra": o.tipo_obra,
+            "orcamento_teto": float(o.orcamento_teto or 0),
+            "orcamento_mao_obra": float(o.orcamento_mao_obra or 0),
+            "orcamento_materiais": float(o.orcamento_materiais or 0),
+            "total_compras_valor": float(compras_totais or 0),
+            "percentual_concluido_medio": avg_conclusao,
+        })
+
+    return {
+        "clientes": [
+            {
+                "id": c.id,
+                "nome": c.nome,
+                "tipo": c.tipo,
+                "cidade": c.cidade,
+                "projetos": [
+                    {
+                        "id": m.id,
+                        "nome": m.nome,
+                        "status": m.status,
+                        "obras": obras_por_macro.get(m.id, []),
+                    }
+                    for m in macros if m.cliente_id == c.id
+                ],
+            }
+            for c in clientes
+        ],
+        "obras_sem_vinculo": obras_por_macro.get("__sem_projeto__", []),
+    }
 
 
 @router.get("/projetos/{projeto_id}")
@@ -147,6 +376,7 @@ def get_projeto_detalhe(projeto_id: str, db: Session = Depends(get_db)):
             preco_unit = float(it.preco_unitario_estimado or 0)
             qtd_bruta = float(it.qtd_calculada_bruta or 0)
             preco_total = round(preco_unit * qtd_bruta, 2)
+            st_item = it.status_item or "ativo"
 
             itens_list.append({
                 "id": it.id,
@@ -162,39 +392,83 @@ def get_projeto_detalhe(projeto_id: str, db: Session = Depends(get_db)):
                 "quantidade_bruta": qtd_bruta,
                 "quantidade_embalagem": it.qtd_embalagem_fechada,
                 "preco_unitario": preco_unit,
-                "preco_total": preco_total,
+                "preco_total": 0.0 if st_item in ("devolvido", "substituido") else preco_total,
                 "comprado": comprado,
+                "status_item": st_item,
+                "substitui_item_id": it.substitui_item_id,
+                "motivo_devolucao": it.motivo_devolucao,
             })
 
+        itens_ativos = [i for i in itens_list if i["status_item"] not in ("devolvido", "substituido")]
         cenarios_out.append({
             "id": c.id,
             "nome": c.nome,
             "ativo": c.ativo,
-            "total_itens": len(itens_list),
-            "valor_total_estimado": round(sum(i["preco_total"] for i in itens_list), 2),
+            "total_itens": len(itens_ativos),
+            "valor_total_estimado": round(sum(i["preco_total"] for i in itens_ativos), 2),
             "itens": itens_list,
         })
 
-    # Compras resumidas
+    # Compras resumidas (considerando alocações/splits por fase)
+    allocs_projeto = (
+        db.query(NfAlocacaoFase, Compra)
+        .join(Compra, NfAlocacaoFase.compra_id == Compra.id)
+        .filter(NfAlocacaoFase.projeto_id == p.id)
+        .order_by(desc(Compra.data_compra))
+        .all()
+    )
     compras_out = []
-    for comp in compras:
+    seen_comp_ids = set()
+    for al, comp in allocs_projeto:
+        seen_comp_ids.add(comp.id)
         forn = db.query(Fornecedor).filter_by(id=comp.fornecedor_id).first()
+        val_aloc = signed_nf_value(float(al.valor_alocado or 0), comp.tipo_documento)
         compras_out.append({
             "id": comp.id,
             "fornecedor_id": comp.fornecedor_id,
             "fornecedor_nome": forn.nome if forn else "Não identificado",
             "numero_nf": comp.numero_nf,
             "data_compra": str(comp.data_compra),
-            "valor_total": float(comp.valor_total),
+            "valor_total": val_aloc,
+            "valor_total_nf": signed_nf_value(float(comp.valor_total), comp.tipo_documento),
+            "percentual_alocado": float(al.percentual_alocado or 100),
+            "alocacoes": serialize_alocacoes_compra(db, comp.id),
             "forma_pagamento": comp.forma_pagamento,
             "quantidade_parcelas": comp.quantidade_parcelas,
             "foto_nf_url": comp.foto_nf_url,
         })
+    for comp in compras:
+        if comp.id not in seen_comp_ids and not db.query(NfAlocacaoFase).filter_by(compra_id=comp.id).first():
+            forn = db.query(Fornecedor).filter_by(id=comp.fornecedor_id).first()
+            compras_out.append({
+                "id": comp.id,
+                "fornecedor_id": comp.fornecedor_id,
+                "fornecedor_nome": forn.nome if forn else "Não identificado",
+                "numero_nf": comp.numero_nf,
+                "data_compra": str(comp.data_compra),
+                "valor_total": signed_nf_value(float(comp.valor_total), comp.tipo_documento),
+                "valor_total_nf": signed_nf_value(float(comp.valor_total), comp.tipo_documento),
+                "percentual_alocado": 100.0,
+                "alocacoes": [],
+                "forma_pagamento": comp.forma_pagamento,
+                "quantidade_parcelas": comp.quantidade_parcelas,
+                "foto_nf_url": comp.foto_nf_url,
+            })
 
     return {
         "id": p.id,
+        "cliente_id": p.cliente_id,
+        "projeto_macro_id": p.projeto_macro_id,
+        "codigo_obra": p.codigo_obra,
         "nome": p.nome,
         "status": p.status,
+        "tipo_obra": p.tipo_obra,
+        "endereco_obra": p.endereco_obra,
+        "responsavel_tecnico": p.responsavel_tecnico,
+        "mestre_obra": p.mestre_obra,
+        "regime_contratacao": p.regime_contratacao,
+        "area_total_m2": float(p.area_total_m2 or 0),
+        "contingencia_percent": float(p.contingencia_percent or 10),
         "data_inicio": str(p.data_inicio) if p.data_inicio else None,
         "data_previsao_fim": str(p.data_previsao_fim) if p.data_previsao_fim else None,
         "orcamento_teto": float(p.orcamento_teto or 0),
@@ -202,6 +476,7 @@ def get_projeto_detalhe(projeto_id: str, db: Session = Depends(get_db)):
         "orcamento_materiais": float(p.orcamento_materiais or 0),
         "reserva_tecnica": float(p.reserva_tecnica or 0),
         "descricao": p.descricao,
+        "observacoes_tecnicas": p.observacoes_tecnicas,
         "ambientes": [
             {
                 "id": a.id,
@@ -248,6 +523,7 @@ def list_itens_projeto(
     projeto_id: str,
     cenario_id: Optional[str] = None,
     ambiente_id: Optional[str] = None,
+    incluir_devolvidos: bool = False,
     db: Session = Depends(get_db),
 ):
     """Retorna os itens de orçamento WBS de um projeto, opcionalmente filtrados por ambiente ou cenário."""
@@ -272,6 +548,9 @@ def list_itens_projeto(
     itens = query.all()
     resultado = []
     for it in itens:
+        st_item = it.status_item or "ativo"
+        if not incluir_devolvidos and st_item in ("devolvido", "substituido"):
+            continue
         mat = db.query(Material).filter_by(id=it.material_id).first()
         cat = db.query(Categoria).filter_by(id=mat.categoria_id).first() if mat and mat.categoria_id else None
         amb = db.query(Ambiente).filter_by(id=it.ambiente_id).first()
@@ -297,8 +576,11 @@ def list_itens_projeto(
             "quantidade_bruta": qtd_bruta,
             "quantidade_embalagem": it.qtd_embalagem_fechada,
             "preco_unitario": preco_unit,
-            "preco_total": round(preco_unit * qtd_bruta, 2),
+            "preco_total": 0.0 if st_item in ("devolvido", "substituido") else round(preco_unit * qtd_bruta, 2),
             "comprado": comprado,
+            "status_item": st_item,
+            "substitui_item_id": it.substitui_item_id,
+            "motivo_devolucao": it.motivo_devolucao,
         })
 
     return resultado
@@ -314,8 +596,18 @@ def create_projeto(payload: ProjetoCreateIn, db: Session = Depends(get_db)):
 
     proj = Projeto(
         id=novo_id,
+        cliente_id=payload.cliente_id,
+        projeto_macro_id=payload.projeto_macro_id,
+        codigo_obra=payload.codigo_obra,
         nome=payload.nome,
         status=payload.status or "Planejamento",
+        tipo_obra=payload.tipo_obra,
+        endereco_obra=payload.endereco_obra,
+        responsavel_tecnico=payload.responsavel_tecnico,
+        mestre_obra=payload.mestre_obra,
+        regime_contratacao=payload.regime_contratacao,
+        area_total_m2=payload.area_total_m2 or 0.0,
+        contingencia_percent=payload.contingencia_percent if payload.contingencia_percent is not None else 10.0,
         data_inicio=payload.data_inicio,
         data_previsao_fim=payload.data_previsao_fim,
         orcamento_teto=payload.orcamento_teto or 0.0,
@@ -323,6 +615,7 @@ def create_projeto(payload: ProjetoCreateIn, db: Session = Depends(get_db)):
         orcamento_materiais=payload.orcamento_materiais or 0.0,
         reserva_tecnica=payload.reserva_tecnica or 0.0,
         descricao=payload.descricao,
+        observacoes_tecnicas=payload.observacoes_tecnicas,
     )
     db.add(proj)
     db.flush()
@@ -347,24 +640,17 @@ def update_projeto(projeto_id: str, payload: ProjetoUpdateIn, db: Session = Depe
     if not proj:
         raise HTTPException(status_code=404, detail="Projeto não encontrado")
 
-    if payload.nome is not None:
-        proj.nome = payload.nome
-    if payload.status is not None:
-        proj.status = payload.status
-    if payload.data_inicio is not None:
-        proj.data_inicio = payload.data_inicio
-    if payload.data_previsao_fim is not None:
-        proj.data_previsao_fim = payload.data_previsao_fim
-    if payload.orcamento_teto is not None:
-        proj.orcamento_teto = payload.orcamento_teto
-    if payload.orcamento_mao_obra is not None:
-        proj.orcamento_mao_obra = payload.orcamento_mao_obra
-    if payload.orcamento_materiais is not None:
-        proj.orcamento_materiais = payload.orcamento_materiais
-    if payload.reserva_tecnica is not None:
-        proj.reserva_tecnica = payload.reserva_tecnica
-    if payload.descricao is not None:
-        proj.descricao = payload.descricao
+    for field in [
+        "cliente_id", "projeto_macro_id", "codigo_obra", "nome", "status",
+        "tipo_obra", "endereco_obra", "responsavel_tecnico", "mestre_obra",
+        "regime_contratacao", "area_total_m2", "contingencia_percent",
+        "data_inicio", "data_previsao_fim", "orcamento_teto",
+        "orcamento_mao_obra", "orcamento_materiais", "reserva_tecnica",
+        "descricao", "observacoes_tecnicas",
+    ]:
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(proj, field, val)
 
     db.commit()
     return {"status": "sucesso", "mensagem": "Projeto atualizado com sucesso"}
@@ -441,6 +727,29 @@ def update_item_projeto(projeto_id: str, item_id: str, payload: ItemProjetoUpdat
 
     db.commit()
     return {"status": "sucesso", "mensagem": "Item atualizado com sucesso"}
+
+
+@router.patch("/projetos/{projeto_id}/itens/{item_id}/status")
+def update_item_projeto_status(
+    projeto_id: str,
+    item_id: str,
+    payload: ItemProjetoStatusIn,
+    db: Session = Depends(get_db),
+):
+    """Marca item da WBS como ativo, devolvido ou substituído (excluindo-o da composição e preço)."""
+    it = marcar_item_projeto_status(
+        db=db,
+        item_id=item_id,
+        status_item=payload.status_item,
+        motivo=payload.motivo_devolucao,
+        substitui_item_id=payload.substitui_item_id,
+    )
+    db.commit()
+    return {
+        "status": "sucesso",
+        "item_id": it.id,
+        "status_item": it.status_item,
+    }
 
 
 @router.delete("/projetos/{projeto_id}/itens/{item_id}")

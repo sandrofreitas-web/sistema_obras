@@ -2,6 +2,7 @@ import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 from app.core.config import settings
 from app.core.database import Base, engine, wait_for_db, SessionLocal
 from app.db.seed import run_seeds
@@ -9,6 +10,88 @@ from app.api.router import api_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+def ensure_schema_migrations():
+    """Garante colunas aditivas e índices idempotentes para bancos existentes."""
+    alter_statements = [
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS cliente_id VARCHAR(36) REFERENCES cliente(id)",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS projeto_macro_id VARCHAR(36) REFERENCES projeto_macro(id)",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS codigo_obra VARCHAR(30)",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS tipo_obra VARCHAR(60)",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS endereco_obra TEXT",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS responsavel_tecnico VARCHAR(120)",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS mestre_obra VARCHAR(120)",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS regime_contratacao VARCHAR(60)",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS area_total_m2 NUMERIC(10, 2) DEFAULT 0.00",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS contingencia_percent NUMERIC(5, 2) DEFAULT 10.00",
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS observacoes_tecnicas TEXT",
+        # Fase 1 Repositório de NFs & Split por Fase
+        "ALTER TABLE compra ADD COLUMN IF NOT EXISTS cliente_id VARCHAR(36) REFERENCES cliente(id)",
+        "ALTER TABLE compra ADD COLUMN IF NOT EXISTS projeto_macro_id VARCHAR(36) REFERENCES projeto_macro(id)",
+        "ALTER TABLE compra ADD COLUMN IF NOT EXISTS chave_acesso VARCHAR(60)",
+        "ALTER TABLE compra ADD COLUMN IF NOT EXISTS arquivo_hash_sha256 VARCHAR(64)",
+        "ALTER TABLE compra ADD COLUMN IF NOT EXISTS arquivo_repositorio_path TEXT",
+        "ALTER TABLE compra ADD COLUMN IF NOT EXISTS tipo_documento VARCHAR(30) DEFAULT 'compra'",
+        "ALTER TABLE compra ADD COLUMN IF NOT EXISTS compra_origem_id VARCHAR(36) REFERENCES compra(id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_compra_chave_acesso ON compra (chave_acesso) WHERE chave_acesso IS NOT NULL AND chave_acesso <> ''",
+        "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS projeto_id VARCHAR(36) REFERENCES projeto(id)",
+        "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS alocacao_id VARCHAR(36) REFERENCES nf_alocacao_fase(id)",
+        "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS descricao_nf VARCHAR(255)",
+        # Fase A Devoluções, Créditos em Loja e Substituição na Composição
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS status_item VARCHAR(30) DEFAULT 'ativo'",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS substitui_item_id VARCHAR(36) REFERENCES item_projeto(id)",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS motivo_devolucao TEXT",
+        "ALTER TABLE compra ADD COLUMN IF NOT EXISTS status_fiscal VARCHAR(30) DEFAULT 'ativa'",
+        "ALTER TABLE compra ADD COLUMN IF NOT EXISTS credito_utilizado NUMERIC(12, 2) DEFAULT 0.00",
+        # Devolução proporcional por ItemCompra
+        "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS qtd_devolvida NUMERIC(10, 2) DEFAULT 0.00",
+        "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS valor_devolvido NUMERIC(12, 2) DEFAULT 0.00",
+        "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS status_item_compra VARCHAR(30) DEFAULT 'ativo'",
+    ]
+    with engine.begin() as conn:
+        for stmt in alter_statements:
+            conn.execute(text(stmt))
+
+
+def backfill_nf_alocacoes(db):
+    """Garante que toda compra legada possua cliente_id preenchido e alocação inicial de 100% em sua fase."""
+    from app.models.entities import Compra, Projeto, NfAlocacaoFase
+
+    compras = db.query(Compra).all()
+    changed = False
+    for c in compras:
+        if c.projeto_id and (not c.cliente_id or not c.projeto_macro_id):
+            proj = db.query(Projeto).filter_by(id=c.projeto_id).first()
+            if proj:
+                if not c.cliente_id and proj.cliente_id:
+                    c.cliente_id = proj.cliente_id
+                    changed = True
+                if not c.projeto_macro_id and proj.projeto_macro_id:
+                    c.projeto_macro_id = proj.projeto_macro_id
+                    changed = True
+
+        if not c.tipo_documento:
+            c.tipo_documento = "compra"
+            changed = True
+
+        if c.projeto_id:
+            has_alloc = db.query(NfAlocacaoFase).filter_by(compra_id=c.id).first()
+            if not has_alloc:
+                db.add(
+                    NfAlocacaoFase(
+                        compra_id=c.id,
+                        projeto_id=c.projeto_id,
+                        criterio_split="unico",
+                        percentual_alocado=100.000,
+                        valor_alocado=float(c.valor_total or 0),
+                        observacoes="Migração automática (100% fase original)",
+                    )
+                )
+                changed = True
+
+    if changed:
+        db.commit()
 
 
 @asynccontextmanager
@@ -19,10 +102,12 @@ async def lifespan(app: FastAPI):
     # Criar tabelas se não existirem
     logger.info("Criando/verificando tabelas no banco de dados...")
     Base.metadata.create_all(bind=engine)
-    # Executar seeds automáticos
+    ensure_schema_migrations()
+    # Executar seeds automáticos e backfill de alocações
     db = SessionLocal()
     try:
         run_seeds(db)
+        backfill_nf_alocacoes(db)
     finally:
         db.close()
     logger.info("Backend pronto para atender requisições.")

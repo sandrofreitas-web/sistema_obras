@@ -10,18 +10,25 @@ import {
   HardHat,
   Briefcase,
   Store,
+  SlidersHorizontal,
+  Users,
+  FileStack,
 } from 'lucide-react';
 
 export type TabType =
-  | 'canteiro'
+  | 'cockpit'
+  | 'repositorio_nfs'
   | 'dashboard'
+  | 'obra_controles'
   | 'projetos'
+  | 'plantas'
+  | 'etapas'
+  | 'canteiro'
   | 'orcamento'
   | 'execucao'
-  | 'fornecedores'
-  | 'plantas'
+  | 'clientes'
   | 'catalogo'
-  | 'etapas'
+  | 'fornecedores'
   | 'taxonomia';
 
 interface NavigationProps {
@@ -34,132 +41,43 @@ export const Navigation: React.FC<NavigationProps> = ({
   onSelectTab,
 }) => {
   const tabs = [
-    {
-      id: 'dashboard' as TabType,
-      label: 'Cockpit & Relatórios',
-      icon: LayoutDashboard,
-    },
-    {
-      id: 'projetos' as TabType,
-      label: 'Obras & Projetos',
-      icon: Briefcase,
-    },
-    {
-      id: 'orcamento' as TabType,
-      label: 'Orçamento (WBS)',
-      icon: Calculator,
-    },
-    {
-      id: 'execucao' as TabType,
-      label: 'Compras & NFs',
-      icon: TrendingUp,
-    },
-    {
-      id: 'fornecedores' as TabType,
-      label: 'Lojas & Fornecedores',
-      icon: Store,
-    },
-    {
-      id: 'plantas' as TabType,
-      label: 'Plantas & Revisões',
-      icon: FileText,
-    },
-    {
-      id: 'catalogo' as TabType,
-      label: 'Catálogo de Insumos',
-      icon: Layers,
-    },
-    {
-      id: 'etapas' as TabType,
-      label: 'Cronograma Físico',
-      icon: Hammer,
-    },
-    {
-      id: 'taxonomia' as TabType,
-      label: 'Taxonomia',
-      icon: ListTree,
-    },
-  ];
-
-  const mobileTabs = [
-    {
-      id: 'canteiro' as TabType,
-      label: 'Canteiro',
-      icon: HardHat,
-    },
-    {
-      id: 'etapas' as TabType,
-      label: 'Diário RDO',
-      icon: Hammer,
-    },
-    {
-      id: 'orcamento' as TabType,
-      label: 'Checklist',
-      icon: Calculator,
-    },
-    {
-      id: 'execucao' as TabType,
-      label: 'Custos & NFs',
-      icon: TrendingUp,
-    },
-    {
-      id: 'projetos' as TabType,
-      label: 'Obras',
-      icon: Briefcase,
-    },
+    { id: 'cockpit' as TabType, label: 'Cockpit', icon: LayoutDashboard },
+    { id: 'repositorio_nfs' as TabType, label: 'Rep. NFs', icon: FileStack },
+    { id: 'dashboard' as TabType, label: 'Obra', icon: Briefcase },
+    { id: 'obra_controles' as TabType, label: 'Controles', icon: SlidersHorizontal },
+    { id: 'plantas' as TabType, label: 'Engenharia', icon: FileText },
+    { id: 'etapas' as TabType, label: 'Planej.', icon: Hammer },
+    { id: 'canteiro' as TabType, label: 'Canteiro', icon: HardHat },
+    { id: 'orcamento' as TabType, label: 'Orçamento', icon: Calculator },
+    { id: 'execucao' as TabType, label: 'Compras', icon: TrendingUp },
+    { id: 'clientes' as TabType, label: 'Clientes', icon: Users },
+    { id: 'catalogo' as TabType, label: 'Catálogo', icon: Layers },
+    { id: 'fornecedores' as TabType, label: 'Lojas', icon: Store },
+    { id: 'taxonomia' as TabType, label: 'SINAPI', icon: ListTree },
   ];
 
   return (
-    <>
-      {/* Desktop Navigation Top Bar */}
-      <nav className="hidden md:block bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between">
-          <div className="flex items-center space-x-1 sm:space-x-1.5 py-2 overflow-x-auto">
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = currentTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => onSelectTab(tab.id)}
-                  className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
-                    isActive
-                      ? 'bg-amber-400 text-slate-950 shadow-sm font-bold'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 ${isActive ? 'text-slate-950 stroke-[2.4]' : 'text-slate-400'}`} />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </nav>
-
-      {/* Mobile Sticky Bottom Navigation Bar — Touch-Friendly & Clean */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-950/95 backdrop-blur-md border-t border-slate-800/80 text-slate-400 px-2 py-1 shadow-2xl safe-area-bottom">
-        <div className="grid grid-cols-5 items-center justify-around">
-          {mobileTabs.map((tab) => {
-            const Icon = tab.icon;
-            const isActive = currentTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => onSelectTab(tab.id)}
-                className={`flex flex-col items-center justify-center py-2 px-1 rounded-xl transition-all ${
-                  isActive
-                    ? 'text-amber-400 font-bold bg-amber-400/10'
-                    : 'text-slate-400 hover:text-slate-200 active:scale-95'
-                }`}
-              >
-                <Icon className={`w-5 h-5 mb-0.5 ${isActive ? 'text-amber-400 stroke-[2.4]' : 'text-slate-400'}`} />
-                <span className="text-[10px] tracking-tight truncate">{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
-    </>
+    <div className="bg-[#090d16] border-t border-slate-800 fixed bottom-0 left-0 right-0 z-30 md:hidden shadow-lg">
+      <div className="flex overflow-x-auto no-scrollbar py-1.5 px-2 justify-between gap-1">
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const isActive = currentTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => onSelectTab(tab.id)}
+              className={`flex flex-col items-center justify-center min-w-[62px] py-1.5 px-2 rounded-lg transition-all active:scale-95 ${
+                isActive
+                  ? 'bg-amber-400 text-slate-950 font-black'
+                  : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
+              }`}
+            >
+              <Icon className={`w-4 h-4 ${isActive ? 'text-slate-950' : 'text-slate-400'}`} />
+              <span className="text-[10px] mt-0.5 leading-tight">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 };
