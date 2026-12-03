@@ -19,6 +19,7 @@ const STORAGE_KEYS = {
   PROJETOS_MACRO: 'obracerta_projetos_macro_icenv_2026',
   PROJECTS: 'obracerta_projects_icenv_2026',
   ACTIVE_PROJECT_ID: 'obracerta_active_project_id_icenv_2026',
+  ACTIVE_CLIENTE_ID: 'obracerta_active_cliente_id_icenv_2026',
   OFFLINE_QUEUE: 'obracerta_offline_queue_icenv_2026',
 };
 
@@ -55,6 +56,7 @@ export const storageService = {
     safeSave(STORAGE_KEYS.PROJETOS_MACRO, INITIAL_PROJETOS_MACRO);
     safeSave(STORAGE_KEYS.PROJECTS, INITIAL_PROJECTS);
     safeSave(STORAGE_KEYS.ACTIVE_PROJECT_ID, INITIAL_PROJECT_PASTORAL.id);
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_CLIENTE_ID, INITIAL_CLIENTES[0]?.id || 'cli-icenv');
     safeSave(STORAGE_KEYS.OFFLINE_QUEUE, []);
   },
 
@@ -489,6 +491,14 @@ export const storageService = {
 
   setActiveProjectId(id: string): void {
     localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_ID, id);
+  },
+
+  getActiveClienteId(): string | null {
+    return localStorage.getItem(STORAGE_KEYS.ACTIVE_CLIENTE_ID);
+  },
+
+  setActiveClienteId(id: string): void {
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_CLIENTE_ID, id);
   },
 
   getActiveProject(): Projeto | null {

@@ -7,12 +7,12 @@
 
 ## 2. Layout & Navegação Estratificada por Escopo
 - **Full Viewport Shell:** Ocupação de 100% da largura e altura da janela (`h-screen w-screen overflow-hidden`).
-- **Sidebar Fixa Estratificada em 3 Zonas (256px / w-64):**
-  - Largura fixa sem trepidação de hover.
-  - **Zona 1 · Portfólio Global:** `Cockpit Cliente / Obras` (distribuição hierárquica `Cliente → Projeto → Obras`).
-  - **Zona 2 · Área da Obra Ativa (Container Isolado `#0b0f19`):** Agrupa exclusivamente o contexto da obra selecionada: *Visão da Obra*, *Controles & Dados* (características independentes da obra), *Engenharia* (Plantas & Revisões), *Planejamento* (Cronograma Físico & RDO), *Canteiro de Campo*, *Orçamentos (WBS)* e *Compras & NFs*.
-  - **Zona 3 · Áreas Comuns · Cadastros (Separada):** Base compartilhada do sistema: *Clientes*, *Catálogo de Insumos*, *Lojas & Fornecedores* e *Taxonomia & SINAPI*.
-  - Micro-interação tátil `active:scale-[0.98]` e active state de alto contraste em âmbar sólido (`bg-amber-400 text-slate-950 font-black`).
+- **Sidebar Fixa Simplificada em 3 Blocos (240px / w-60):**
+  - Mesmo fundo grafite do canvas (`#060911`) separado por borda hairline `border-r border-white/[0.06]`, sem caixas aninhadas ou sombras pesadas.
+  - **Bloco 1 · Cliente:** Seletor inline de `CLIENTE` seguido de 2 itens de 1 linha (`Visão Geral`, `Notas Fiscais`).
+  - **Bloco 2 · Fase / Obra:** Seletor inline de `FASE / OBRA` filtrado pelo cliente ativo + botão `+`, seguido de 7 itens de 1 linha (`Resumo`, `Orçamento`, `Compras`, `Cronograma`, `Canteiro`, `Plantas`, `Dados da Obra`).
+  - **Bloco 3 · Cadastros (Acordeão Recolhível):** Recolhido por padrão (`Clientes`, `Catálogo`, `Fornecedores`, `SINAPI`), abrindo automaticamente quando uma aba de cadastro está ativa.
+  - Estado ativo silencioso estilo Linear: superfície translúcida `bg-white/[0.07] text-white font-semibold`, barra lateral esquerda âmbar de `2.5px` (`bg-amber-400`) e ícone em `text-amber-400`.
 - **Top Context Header (54px):** Breadcrumb de escopo (`Cockpit Global` | `Cliente ▸ Projeto ▸ Seletor de Obra` | `Áreas Comuns`), base de custos oficial (`SINAPI SP 2026`), status dinâmico da obra e controles contextuais.
 - **Mobile Canteiro de Bolso (< 768px):**
   - Barra inferior (`Navigation.tsx`) com acesso horizontal rolável às telas globais, da obra ativa e áreas comuns (*Cockpit*, *Obra*, *Controles*, *Engenharia*, *Planej.*, *Canteiro*, *Orçamento*, *Compras*, *Clientes*, *Catálogo*, *Lojas*, *SINAPI*).

@@ -68,7 +68,7 @@ export default function App() {
     itemId?: string | null;
   } | null>(null);
   const [repoRefreshKey, setRepoRefreshKey] = useState<number>(0);
-  const [repoClienteIdFilter, setRepoClienteIdFilter] = useState<string | null>(null);
+  const [activeClienteId, setActiveClienteId] = useState<string | null>(null);
 
 
   // Initialize and load data on mount
@@ -350,8 +350,22 @@ export default function App() {
 
         const refreshed = storageService.getProjects();
         setProjects(refreshed);
-        if (activeId) {
-          setActiveProject(refreshed.find((p) => p.id === activeId) || refreshed[0] || null);
+        const refreshedClientes = storageService.getClientes();
+        const savedCliId = storageService.getActiveClienteId();
+        const validCli =
+          refreshedClientes.find((c) => c.id === savedCliId) || refreshedClientes[0] || null;
+        if (validCli) {
+          setActiveClienteId(validCli.id);
+          storageService.setActiveClienteId(validCli.id);
+        }
+        const activeMatched = activeId ? refreshed.find((p) => p.id === activeId) : null;
+        const nextActive =
+          activeMatched && (!validCli || activeMatched.clienteId === validCli.id)
+            ? activeMatched
+            : refreshed.find((p) => !validCli || p.clienteId === validCli.id) || null;
+        setActiveProject(nextActive);
+        if (nextActive) {
+          storageService.setActiveProjectId(nextActive.id);
         }
       }
 
@@ -374,25 +388,48 @@ export default function App() {
     const active = storageService.getActiveProject();
     const queue = storageService.getOfflineQueue();
 
+    const resolvedClienteId =
+      storageService.getActiveClienteId() || active?.clienteId || clis[0]?.id || null;
+    const alignedActive =
+      active && (!resolvedClienteId || active.clienteId === resolvedClienteId)
+        ? active
+        : projs.find((p) => p.clienteId === resolvedClienteId) || null;
+
+    if (resolvedClienteId) {
+      storageService.setActiveClienteId(resolvedClienteId);
+    }
+    if (alignedActive) {
+      storageService.setActiveProjectId(alignedActive.id);
+    }
+
     setMaterials(mats);
     setTaxonomia(tax);
     setLojas(lj);
     setClientes(clis);
     setProjetosMacro(macros);
     setProjects(projs);
-    setActiveProject(active);
+    setActiveClienteId(resolvedClienteId);
+    setActiveProject(alignedActive);
     setOfflineQueue(queue);
 
     syncBackendPortfolio();
 
-    if (active?.id) {
-      syncComprasFromBackend(active.id);
+    if (alignedActive?.id) {
+      syncComprasFromBackend(alignedActive.id);
     }
   };
 
   const activeCliente = useMemo(
-    () => clientes.find((c) => c.id === activeProject?.clienteId) || null,
-    [clientes, activeProject?.clienteId]
+    () => clientes.find((c) => c.id === activeClienteId) || clientes[0] || null,
+    [clientes, activeClienteId]
+  );
+
+  const obrasDoCliente = useMemo(
+    () =>
+      activeCliente?.id
+        ? projects.filter((p) => p.clienteId === activeCliente.id)
+        : projects,
+    [projects, activeCliente?.id]
   );
 
   const activeProjetoMacro = useMemo(
@@ -400,11 +437,30 @@ export default function App() {
     [projetosMacro, activeProject?.projetoMacroId]
   );
 
+  const handleSelectCliente = (clienteId: string) => {
+    storageService.setActiveClienteId(clienteId);
+    setActiveClienteId(clienteId);
+    if (activeProject?.clienteId !== clienteId) {
+      const firstObra = projects.find((p) => p.clienteId === clienteId) || null;
+      setActiveProject(firstObra);
+      if (firstObra) {
+        storageService.setActiveProjectId(firstObra.id);
+        syncComprasFromBackend(firstObra.id);
+      }
+    }
+  };
+
   const handleSelectProject = (projectId: string) => {
     storageService.setActiveProjectId(projectId);
     const proj = projects.find((p) => p.id === projectId) || null;
     setActiveProject(proj);
-    syncComprasFromBackend(projectId);
+    if (proj?.clienteId && proj.clienteId !== activeClienteId) {
+      storageService.setActiveClienteId(proj.clienteId);
+      setActiveClienteId(proj.clienteId);
+    }
+    if (projectId) {
+      syncComprasFromBackend(projectId);
+    }
   };
 
   const handleProjectUpdated = (updated: Projeto) => {
@@ -721,6 +777,11 @@ export default function App() {
           activeProject={activeProject}
           activeCliente={activeCliente}
           activeProjetoMacro={activeProjetoMacro}
+          clientes={clientes}
+          obrasDoCliente={obrasDoCliente}
+          onSelectCliente={handleSelectCliente}
+          onSelectProject={handleSelectProject}
+          onOpenNewProject={() => setIsNewProjectModalOpen(true)}
           isOnline={isOnline}
           offlineQueue={offlineQueue}
           onOpenOfflineQueue={() => setIsOfflineQueueModalOpen(true)}
@@ -735,7 +796,9 @@ export default function App() {
           activeProject={activeProject}
           activeCliente={activeCliente}
           activeProjetoMacro={activeProjetoMacro}
-          projects={projects}
+          clientes={clientes}
+          projects={obrasDoCliente}
+          onSelectCliente={handleSelectCliente}
           onSelectProject={handleSelectProject}
           onOpenNewProject={() => setIsNewProjectModalOpen(true)}
           onNavigateTab={setCurrentTab}
@@ -749,6 +812,37 @@ export default function App() {
 
         {/* Área de Trabalho Central 100% Fluida */}
         <main className="flex-1 flex flex-col overflow-hidden relative">
+          {!activeProject &&
+            ['dashboard', 'obra_controles', 'plantas', 'etapas', 'canteiro', 'orcamento', 'execucao'].includes(
+              currentTab
+            ) && (
+              <div className="flex-1 flex items-center justify-center p-6">
+                <div className="max-w-md w-full bg-[#0b0f19] border border-slate-800 rounded-2xl p-6 text-center space-y-3">
+                  <p className="text-xs font-mono uppercase tracking-widest text-amber-400 font-bold">
+                    {activeCliente?.nome || 'Cliente Selecionado'}
+                  </p>
+                  <h2 className="text-lg font-black text-white">Nenhuma fase/obra selecionada</h2>
+                  <p className="text-xs text-slate-400">
+                    Este cliente ainda não possui uma obra cadastrada ou selecionada. Cadastre a primeira fase ou acesse o Repositório de NFs do cliente.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                    <button
+                      onClick={() => setIsNewProjectModalOpen(true)}
+                      className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs"
+                    >
+                      + Nova Fase / Obra
+                    </button>
+                    <button
+                      onClick={() => setCurrentTab('repositorio_nfs')}
+                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs border border-slate-700"
+                    >
+                      Repositório de NFs do Cliente
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
           {currentTab === 'cockpit' && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <CockpitScreen
@@ -761,7 +855,7 @@ export default function App() {
                 onCreateProjetoMacro={handleCreateProjetoMacro}
                 onNavigateTab={setCurrentTab}
                 onOpenClienteRepoNfs={(cliId) => {
-                  setRepoClienteIdFilter(cliId);
+                  handleSelectCliente(cliId);
                   setCurrentTab('repositorio_nfs');
                 }}
               />
@@ -773,7 +867,8 @@ export default function App() {
               <NfRepositoryScreen
                 clientes={clientes}
                 obras={projects}
-                activeClienteId={repoClienteIdFilter || activeCliente?.id || null}
+                activeClienteId={activeCliente?.id || null}
+                onSelectCliente={handleSelectCliente}
                 onOpenIngestNF={() => setIsInvoiceIngestionModalOpen(true)}
                 onSelectObraAndNavigate={handleSelectObraAndNavigate}
                 onCompraPaymentUpdated={handleGlobalCompraPaymentUpdated}
@@ -790,7 +885,7 @@ export default function App() {
             </div>
           )}
 
-          {currentTab === 'obra_controles' && (
+          {currentTab === 'obra_controles' && activeProject && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <ObraControlesScreen
                 obra={activeProject}
@@ -813,7 +908,7 @@ export default function App() {
             </div>
           )}
 
-          {currentTab === 'canteiro' && (
+          {currentTab === 'canteiro' && activeProject && (
             <div className="flex-1 overflow-y-auto p-3 sm:p-6 w-full">
               <MobileCanteiroScreen
                 project={activeProject}
@@ -823,7 +918,7 @@ export default function App() {
             </div>
           )}
 
-          {currentTab === 'dashboard' && (
+          {currentTab === 'dashboard' && activeProject && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <ExecutiveDashboardScreen
                 project={activeProject}
@@ -839,7 +934,7 @@ export default function App() {
             </div>
           )}
 
-          {currentTab === 'plantas' && (
+          {currentTab === 'plantas' && activeProject && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <BlueprintsScreen
                 projetoId={activeProject?.id}
@@ -848,7 +943,7 @@ export default function App() {
             </div>
           )}
 
-          {currentTab === 'orcamento' && (
+          {currentTab === 'orcamento' && activeProject && (
             <BudgetScreen
               project={activeProject}
               projects={projects}
@@ -877,7 +972,7 @@ export default function App() {
             </div>
           )}
 
-          {currentTab === 'execucao' && (
+          {currentTab === 'execucao' && activeProject && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <ExecutionScreen
                 project={activeProject}
@@ -893,7 +988,7 @@ export default function App() {
             </div>
           )}
 
-          {currentTab === 'etapas' && (
+          {currentTab === 'etapas' && activeProject && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <PhysicalTrackingScreen
                 project={activeProject}
@@ -939,6 +1034,12 @@ export default function App() {
           <Navigation
             currentTab={currentTab}
             onSelectTab={setCurrentTab}
+            activeCliente={activeCliente}
+            activeProject={activeProject}
+            clientes={clientes}
+            obrasDoCliente={obrasDoCliente}
+            onSelectCliente={handleSelectCliente}
+            onSelectProject={handleSelectProject}
           />
         </div>
       </div>
@@ -998,8 +1099,12 @@ export default function App() {
         isOpen={isInvoiceIngestionModalOpen}
         onClose={() => setIsInvoiceIngestionModalOpen(false)}
         activeProject={activeProject}
-        clientProjects={projects}
-        onProjectUpdated={handleProjectUpdated}
+        activeCliente={activeCliente}
+        clientProjects={obrasDoCliente}
+        onProjectUpdated={(updated) => {
+          handleProjectUpdated(updated);
+          setRepoRefreshKey((k) => k + 1);
+        }}
         onMultiProjectUpdated={() => {
           const refreshed = storageService.getProjects();
           setProjects(refreshed);
@@ -1007,6 +1112,7 @@ export default function App() {
           if (activeId) {
             setActiveProject(refreshed.find((p) => p.id === activeId) || refreshed[0] || null);
           }
+          setRepoRefreshKey((k) => k + 1);
         }}
       />
 
@@ -1015,9 +1121,7 @@ export default function App() {
         isOpen={Boolean(splitModalTarget)}
         onClose={() => setSplitModalTarget(null)}
         target={splitModalTarget}
-        obrasCliente={projects.filter(
-          (p) => !activeProject?.clienteId || p.clienteId === activeProject.clienteId
-        )}
+        obrasCliente={obrasDoCliente}
         onSplitSaved={handleSplitApplied}
       />
 
@@ -1042,6 +1146,10 @@ export default function App() {
         onProjectCreated={(newProj) => {
           setProjects(storageService.getProjects());
           setActiveProject(newProj);
+          if (newProj.clienteId) {
+            storageService.setActiveClienteId(newProj.clienteId);
+            setActiveClienteId(newProj.clienteId);
+          }
         }}
       />
     </div>

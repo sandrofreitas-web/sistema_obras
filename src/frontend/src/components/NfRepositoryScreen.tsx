@@ -32,6 +32,7 @@ interface NfRepositoryScreenProps {
   clientes: Cliente[];
   obras: Projeto[];
   activeClienteId?: string | null;
+  onSelectCliente?: (clienteId: string) => void;
   onOpenIngestNF: () => void;
   onSelectObraAndNavigate: (obraId: string, tab: TabType) => void;
   onCompraPaymentUpdated: (
@@ -59,6 +60,7 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
   clientes,
   obras,
   activeClienteId,
+  onSelectCliente,
   onOpenIngestNF,
   onSelectObraAndNavigate,
   onCompraPaymentUpdated,
@@ -82,8 +84,10 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
     setExpandedCompraIds((prev) => ({ ...prev, [id]: !prev[id] }));
 
   useEffect(() => {
-    if (!selectedClienteId && clientes.length > 0) {
-      setSelectedClienteId(activeClienteId || clientes[0].id);
+    if (activeClienteId && activeClienteId !== selectedClienteId) {
+      setSelectedClienteId(activeClienteId);
+    } else if (!selectedClienteId && clientes.length > 0) {
+      setSelectedClienteId(clientes[0].id);
     }
   }, [clientes, activeClienteId, selectedClienteId]);
 
@@ -225,6 +229,8 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
     }
   };
 
+  const selectedClienteObj = clientes.find((c) => c.id === selectedClienteId) || null;
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16">
       {/* Cabeçalho do Repositório */}
@@ -235,10 +241,12 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
           </span>
           <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight mt-1 flex items-center gap-2">
             <FileStack className="w-6 h-6 text-amber-400" />
-            <span>Repositório de Notas Fiscais & Split entre Fases</span>
+            <span>
+              Repositório de NFs{selectedClienteObj ? ` · ${selectedClienteObj.nome}` : ''}
+            </span>
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Gerencie NFs compartilhadas entre obras do mesmo cliente (ex.: Pastoral e Banheiro Feminino) sem duplicar documentos ou parcelas.
+            Gerencie todas as NFs, créditos e rateios entre fases do cliente selecionado sem duplicar documentos ou parcelas.
           </p>
         </div>
 
@@ -247,7 +255,11 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
             <Building2 className="w-4 h-4 text-amber-400" />
             <select
               value={selectedClienteId}
-              onChange={(e) => setSelectedClienteId(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedClienteId(nextId);
+                onSelectCliente?.(nextId);
+              }}
               className="bg-transparent text-xs font-bold text-white outline-none"
             >
               {clientes.map((c) => (

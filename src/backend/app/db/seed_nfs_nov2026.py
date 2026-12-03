@@ -314,10 +314,19 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
             "itens": [
                 ("Porcelanato Portinari Verona SGR Nat 90x90 (16,20m²)", 16.20, 93.47, feminino_id),
                 ("Revestimento Parede Incepa Glacial Snow 32x59 (52,00m²)", 52.00, 46.69, feminino_id),
-                ("Kit Bacia c/ Caixa Acoplada Celite Elite Branca", 3.0, 1094.70, feminino_id),
-                ("Argamassa AC-III Portokoll 20kg", 21.0, 34.52, feminino_id),
-                ("Rejunte Acrílico Quartzolit 1kg (8 bd) + Espaçadores 1mm (2 pc)", 1.0, 472.52, feminino_id),
-                ("Ralo Linear 70cm Flat + Eletroduto 25mm + Conexões + Fitas", 1.0, 331.25, feminino_id),
+                ("Kit Bacia c/ Caixa Acoplada Celite Elite Branca", 3.00, 1094.70, feminino_id),
+                ("Argamassa AC-III Ext Cz Sup Power 20kg Portokoll", 21.00, 34.52, feminino_id),
+                ("Rejunte Acrílico Branco 1kg Quartzolit", 5.00, 46.69, feminino_id),
+                ("Rejunte Acrílico Cinza Outono 1kg Quartzolit", 2.00, 46.69, feminino_id),
+                ("Rejunte Acrílico Palha 1kg Quartzolit", 1.00, 46.69, feminino_id),
+                ("Espaçador Nivelador 1,0mm Smart Cor", 2.00, 49.50, feminino_id),
+                ("Ralo Linear 70cm Flat Grelha Branca CB", 1.00, 187.05, feminino_id),
+                ("Eletroduto Corr. Flex Amarelo DN25 50m Force", 1.00, 65.41, feminino_id),
+                ("Junção Esgoto Simples 4x2pol 100x50mm Tigre", 1.00, 29.85, feminino_id),
+                ("Fita Crepe 48mmx50m Tekbond (Un. 1)", 1.00, 20.49, feminino_id),
+                ("Fita Crepe 48mmx50m Tekbond (Un. 2)", 1.00, 20.50, feminino_id),
+                ("Luva Esgoto Primária DN 100", 1.00, 7.95, feminino_id),
+                ("Arredondamento Pedido (CTRL-640601)", 1.00, 0.51, feminino_id),
             ],
         },
         {
@@ -942,5 +951,198 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
                     motivo_devolucao=None,
                 )
             )
+
+    # ------------------------------------------------------------------
+    # Ingestão idempotente: NFC-e 000126039 (TelhaNorte_02Dez.pdf — R$ 472,90)
+    # 11 itens (qtd 1,00 cada): Crédito Loja R$ 209,41 + Cartão Crédito R$ 263,49
+    # Alocação: OBRA-02 Banheiro Feminino (rejuntes Portokoll e grelhas inox)
+    # ------------------------------------------------------------------
+    itens_126039_pdf = [
+        ("PORTA GRELHA RD PRATA 150MM TIGRE", 28.90),
+        ("REJ ACRILICO BRANCO 1KG PORTOKOLL", 39.90),
+        ("REJ ACRILICO BRANCO 1KG PORTOKOLL", 39.90),
+        ("REJ ACRILICO CINZA ARTICO 1K PORTOKOLL", 39.90),
+        ("REJ ACRILICO BRANCO 1KG PORTOKOLL", 39.90),
+        ("REJ ACRILICO BRANCO 1KG PORTOKOLL", 39.90),
+        ("REJ ACRILICO BRANCO 1KG PORTOKOLL", 39.90),
+        ("REJ ACRILICO CINZA ARTICO 1K PORTOKOLL", 39.90),
+        ("GREL INOX RED 100MM C FECHAMENTO ESTEVES", 39.90),
+        ("GREL INOX RED 100MM C FECHAMENTO ESTEVES", 39.90),
+        ("GRELHA REDONDA PR INOX 150MM TIGRE", 84.90),
+    ]
+    comp_126039 = (
+        db.query(Compra)
+        .filter((Compra.numero_nf == "000126039") | (Compra.id == "compra-telhanorte-126039"))
+        .first()
+    )
+    sha_02dez = _file_sha256(rep_dir, "TelhaNorte_02Dez.pdf")
+    if not comp_126039:
+        comp_126039 = Compra(
+            id="compra-telhanorte-126039",
+            cliente_id="cli-icenv",
+            projeto_macro_id="macro-icenv-2026",
+            projeto_id=feminino_id,
+            fornecedor_id=forn_telha.id,
+            numero_nf="000126039",
+            chave_acesso="35261203840986001097650500001260391176227591",
+            arquivo_hash_sha256=sha_02dez,
+            arquivo_repositorio_path="04. Rep_NFs/TelhaNorte_02Dez.pdf",
+            tipo_documento="compra",
+            data_compra=date(2026, 12, 2),
+            valor_total=Decimal("472.90"),
+            forma_pagamento="cartao_credito",
+            quantidade_parcelas=1,
+            credito_utilizado=Decimal("209.41"),
+            foto_nf_url="TelhaNorte_02Dez.pdf",
+            observacoes=(
+                "NFC-e 000126039 Série 50 (TelhaNorte_02Dez.pdf — Nr. Controle 031256): "
+                "11 itens (qtd 1,00 cada). Crédito Loja R$ 209,41 + Cartão Crédito R$ 263,49."
+            ),
+        )
+        db.add(comp_126039)
+        db.flush()
+        apply_nf_split(db, comp_126039, "unico", [{"projeto_id": feminino_id}])
+        create_parcelas_for_compra(
+            db=db,
+            compra_id=comp_126039.id,
+            data_compra=comp_126039.data_compra,
+            valor_total=263.49,
+            forma_pagamento="cartao_credito",
+            condicao_pagamento="parcelado",
+            quantidade_parcelas=1,
+        )
+    else:
+        if not comp_126039.foto_nf_url:
+            comp_126039.foto_nf_url = "TelhaNorte_02Dez.pdf"
+        if not comp_126039.arquivo_repositorio_path:
+            comp_126039.arquivo_repositorio_path = "04. Rep_NFs/TelhaNorte_02Dez.pdf"
+        if sha_02dez and comp_126039.arquivo_hash_sha256 != sha_02dez:
+            comp_126039.arquivo_hash_sha256 = sha_02dez
+
+    itens_exist_126039 = db.query(ItemCompra).filter_by(compra_id=comp_126039.id).all()
+    if len(itens_exist_126039) == 0:
+        aloc_126039 = db.query(NfAlocacaoFase).filter_by(compra_id=comp_126039.id).first()
+        for desc_p, price_p in itens_126039_pdf:
+            mat_match = (
+                db.query(Material).filter(Material.descricao.ilike(f"%{desc_p[:20]}%")).first()
+                or fallback_mat
+            )
+            db.add(
+                ItemCompra(
+                    compra_id=comp_126039.id,
+                    projeto_id=feminino_id,
+                    alocacao_id=aloc_126039.id if aloc_126039 else None,
+                    material_id=mat_match.id if mat_match else "mat-gen-01",
+                    descricao_nf=desc_p,
+                    qtd_comprada=Decimal("1.00"),
+                    preco_unitario_real=Decimal(str(price_p)),
+                )
+            )
+
+    # ------------------------------------------------------------------
+    # Correção idempotente: desmembrar itens agrupados de CTRL-640601 / NFC-e 96.570
+    # (TelhaNorte_22Nov26.pdf — R$ 9.400,00 = R$ 8.755,39 itens + R$ 644,61 frete)
+    # ------------------------------------------------------------------
+    comp_96570 = db.query(Compra).filter_by(id="compra-telhanorte-96570").first()
+    if comp_96570:
+        itens_96570 = db.query(ItemCompra).filter_by(compra_id=comp_96570.id).all()
+        tem_dev_96570 = any(float(it.qtd_devolvida or 0) > 0 for it in itens_96570)
+        if len(itens_96570) < 10 and not tem_dev_96570:
+            db.query(ItemCompra).filter_by(compra_id=comp_96570.id).delete()
+            aloc_96570 = db.query(NfAlocacaoFase).filter_by(compra_id=comp_96570.id).first()
+            itens_96570_pdf = [
+                ("Porcelanato Portinari Verona SGR Nat 90x90 (16,20m²)", Decimal("16.20"), Decimal("93.47")),
+                ("Revestimento Parede Incepa Glacial Snow 32x59 (52,00m²)", Decimal("52.00"), Decimal("46.69")),
+                ("Kit Bacia c/ Caixa Acoplada Celite Elite Branca", Decimal("3.00"), Decimal("1094.70")),
+                ("Argamassa AC-III Ext Cz Sup Power 20kg Portokoll", Decimal("21.00"), Decimal("34.52")),
+                ("Rejunte Acrílico Branco 1kg Quartzolit", Decimal("5.00"), Decimal("46.69")),
+                ("Rejunte Acrílico Cinza Outono 1kg Quartzolit", Decimal("2.00"), Decimal("46.69")),
+                ("Rejunte Acrílico Palha 1kg Quartzolit", Decimal("1.00"), Decimal("46.69")),
+                ("Espaçador Nivelador 1,0mm Smart Cor", Decimal("2.00"), Decimal("49.50")),
+                ("Ralo Linear 70cm Flat Grelha Branca CB", Decimal("1.00"), Decimal("187.05")),
+                ("Eletroduto Corr. Flex Amarelo DN25 50m Force", Decimal("1.00"), Decimal("65.41")),
+                ("Junção Esgoto Simples 4x2pol 100x50mm Tigre", Decimal("1.00"), Decimal("29.85")),
+                ("Fita Crepe 48mmx50m Tekbond (Un. 1)", Decimal("1.00"), Decimal("20.49")),
+                ("Fita Crepe 48mmx50m Tekbond (Un. 2)", Decimal("1.00"), Decimal("20.50")),
+                ("Luva Esgoto Primária DN 100", Decimal("1.00"), Decimal("7.95")),
+                ("Arredondamento Pedido (CTRL-640601)", Decimal("1.00"), Decimal("0.51")),
+            ]
+            for desc_p, q_p, p_p in itens_96570_pdf:
+                mat_m = (
+                    db.query(Material).filter(Material.descricao.ilike(f"%{desc_p[:20]}%")).first()
+                    or fallback_mat
+                )
+                db.add(
+                    ItemCompra(
+                        compra_id=comp_96570.id,
+                        projeto_id=feminino_id,
+                        alocacao_id=aloc_96570.id if aloc_96570 else None,
+                        material_id=mat_m.id if mat_m else "mat-gen-01",
+                        descricao_nf=desc_p,
+                        qtd_comprada=q_p,
+                        preco_unitario_real=p_p,
+                    )
+                )
+
+    # ------------------------------------------------------------------
+    # Ingestão idempotente: Controle 031255 (Pedido de Entrega — lado direito de TelhaNorte_02Dez.pdf)
+    # 4,16 m² Revestimento Incepa Glacial Snow 32x59 (R$ 194,23) + Frete (R$ 71,00) = R$ 265,23
+    # ------------------------------------------------------------------
+    comp_031255 = (
+        db.query(Compra)
+        .filter((Compra.numero_nf == "CTRL-031255") | (Compra.id == "compra-telhanorte-031255"))
+        .first()
+    )
+    if not comp_031255:
+        comp_031255 = Compra(
+            id="compra-telhanorte-031255",
+            cliente_id="cli-icenv",
+            projeto_macro_id="macro-icenv-2026",
+            projeto_id=feminino_id,
+            fornecedor_id=forn_telha.id,
+            numero_nf="CTRL-031255",
+            arquivo_repositorio_path="04. Rep_NFs/TelhaNorte_02Dez.pdf",
+            tipo_documento="compra",
+            data_compra=date(2026, 12, 2),
+            valor_total=Decimal("265.23"),
+            valor_frete=Decimal("71.00"),
+            forma_pagamento="cartao_credito",
+            quantidade_parcelas=1,
+            foto_nf_url="TelhaNorte_02Dez.pdf",
+            observacoes=(
+                "Controle 031255 / DAV0160795912 (TelhaNorte_02Dez.pdf — Entrega 10/12/2026): "
+                "4,16 m² Revestimento Incepa Glacial Snow 32x59 (R$ 194,23) + Frete (R$ 71,00)."
+            ),
+        )
+        db.add(comp_031255)
+        db.flush()
+        apply_nf_split(db, comp_031255, "unico", [{"projeto_id": feminino_id}])
+        create_parcelas_for_compra(
+            db=db,
+            compra_id=comp_031255.id,
+            data_compra=comp_031255.data_compra,
+            valor_total=265.23,
+            forma_pagamento="cartao_credito",
+            condicao_pagamento="parcelado",
+            quantidade_parcelas=1,
+        )
+
+    if db.query(ItemCompra).filter_by(compra_id=comp_031255.id).count() == 0:
+        aloc_031255 = db.query(NfAlocacaoFase).filter_by(compra_id=comp_031255.id).first()
+        mat_snow = (
+            db.query(Material).filter(Material.descricao.ilike("%Glacial Snow%")).first()
+            or fallback_mat
+        )
+        db.add(
+            ItemCompra(
+                compra_id=comp_031255.id,
+                projeto_id=feminino_id,
+                alocacao_id=aloc_031255.id if aloc_031255 else None,
+                material_id=mat_snow.id if mat_snow else "mat-gen-01",
+                descricao_nf="REV GLAC SNOW ACET RET32X59 2.08M2 INCEPA",
+                qtd_comprada=Decimal("4.16"),
+                preco_unitario_real=Decimal("46.69"),
+            )
+        )
 
     db.commit()

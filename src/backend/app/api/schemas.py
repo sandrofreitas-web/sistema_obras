@@ -296,6 +296,7 @@ class IngestaoNotaFiscalResponse(BaseModel):
     confianca_geral: float = 0.95
     observacoes: Optional[str] = None
     arquivo_nome: Optional[str] = None
+    arquivo_hash_sha256: Optional[str] = None
 
 
 class ConfirmarIngestaoNFIn(BaseModel):

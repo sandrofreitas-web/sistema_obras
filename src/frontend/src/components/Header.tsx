@@ -10,6 +10,8 @@ import {
   RefreshCw,
   LayoutDashboard,
   Layers,
+  FileStack,
+  Building2,
 } from 'lucide-react';
 import { TabType } from './Navigation';
 
@@ -18,7 +20,9 @@ interface HeaderProps {
   activeProject: Projeto | null;
   activeCliente?: Cliente | null;
   activeProjetoMacro?: ProjetoMacro | null;
+  clientes: Cliente[];
   projects: Projeto[];
+  onSelectCliente: (clienteId: string) => void;
   onSelectProject: (id: string) => void;
   onOpenNewProject: () => void;
   onNavigateTab: (tab: TabType) => void;
@@ -37,7 +41,9 @@ export const Header: React.FC<HeaderProps> = ({
   activeProject,
   activeCliente,
   activeProjetoMacro,
+  clientes,
   projects,
+  onSelectCliente,
   onSelectProject,
   onOpenNewProject,
   onNavigateTab,
@@ -103,71 +109,134 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="h-[54px] bg-[#090d16] border-b border-slate-800 text-white px-4 flex items-center justify-between sticky top-0 z-20 select-none shadow-sm flex-shrink-0">
-      {/* Esquerda: Breadcrumb de Escopo (Cockpit | Cliente > Projeto > Obra | Áreas Comuns) */}
-      <div className="flex items-center gap-2.5 min-w-0">
-        {isGlobalScope ? (
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/10 text-amber-300 border border-amber-400/25 text-xs font-bold">
-              <LayoutDashboard className="w-3.5 h-3.5" />
-              Cockpit Executivo · Distribuição Cliente / Projeto / Obras
+      {/* Esquerda: Breadcrumb Hierárquico Persistente (Cliente > Fase/Obra > Escopo) */}
+      <div className="flex items-center gap-2 min-w-0">
+        {currentTab === 'repositorio_nfs' ? (
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 bg-[#0f172a] border border-slate-700/80 rounded-lg px-2 py-1">
+              <Building2 className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+              <select
+                value={activeCliente?.id || ''}
+                onChange={(e) => e.target.value && onSelectCliente(e.target.value)}
+                className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer max-w-[180px] sm:max-w-[240px] truncate"
+              >
+                {clientes.map((c) => (
+                  <option key={c.id} value={c.id} className="bg-slate-900 text-white">
+                    {c.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <ChevronRight className="w-3.5 h-3.5 text-slate-600 flex-shrink-0" />
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/10 text-amber-300 border border-amber-400/25 text-xs font-bold truncate">
+              <FileStack className="w-3.5 h-3.5 flex-shrink-0" />
+              Repositório de NFs do Cliente
             </span>
           </div>
+        ) : isGlobalScope ? (
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/10 text-amber-300 border border-amber-400/25 text-xs font-bold">
+              <LayoutDashboard className="w-3.5 h-3.5" />
+              Cockpit Portfólio
+            </span>
+            <ChevronRight className="hidden sm:block w-3.5 h-3.5 text-slate-600 flex-shrink-0" />
+            <div className="hidden sm:flex items-center gap-1.5 bg-[#0f172a] border border-slate-700/80 rounded-lg px-2 py-1">
+              <Building2 className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+              <select
+                value={activeCliente?.id || ''}
+                onChange={(e) => e.target.value && onSelectCliente(e.target.value)}
+                className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer max-w-[200px] truncate"
+              >
+                {clientes.map((c) => (
+                  <option key={c.id} value={c.id} className="bg-slate-900 text-white">
+                    {c.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
         ) : isCommonScope ? (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/80 text-slate-200 border border-slate-700 text-xs font-bold">
               <Layers className="w-3.5 h-3.5 text-amber-400" />
-              Áreas Comuns · Base Compartilhada do Sistema
+              Cadastros Comuns · Sistema
             </span>
+            {activeCliente && (
+              <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-[11px] text-slate-400 truncate max-w-[200px]">
+                Cliente ativo: <strong className="text-slate-200">{activeCliente.nome}</strong>
+              </span>
+            )}
           </div>
         ) : (
           <div className="flex items-center gap-1.5 min-w-0">
-            <button
-              onClick={() => onNavigateTab('cockpit')}
-              className="hidden lg:inline-flex items-center gap-1 text-[11px] font-semibold text-slate-400 hover:text-amber-400 transition-colors truncate max-w-[160px]"
-              title="Voltar ao Cockpit Global"
+            {/* Seletor de Cliente */}
+            <select
+              value={activeCliente?.id || ''}
+              onChange={(e) => e.target.value && onSelectCliente(e.target.value)}
+              title="Cliente ativo"
+              className="hidden lg:block bg-[#0f172a] hover:bg-[#162035] border border-slate-700/80 rounded-lg px-2 py-1 text-[11px] font-bold text-amber-300 outline-none cursor-pointer transition-colors truncate max-w-[180px]"
             >
-              {activeCliente?.nome || activeProject?.cliente || 'Cliente'}
-            </button>
+              {clientes.map((c) => (
+                <option key={c.id} value={c.id} className="bg-slate-900 text-white">
+                  {c.nome}
+                </option>
+              ))}
+            </select>
             <ChevronRight className="hidden lg:block w-3.5 h-3.5 text-slate-600 flex-shrink-0" />
             {activeProjetoMacro && (
               <>
-                <span className="hidden xl:inline text-[11px] font-medium text-slate-400 truncate max-w-[190px]">
+                <span className="hidden xl:inline text-[11px] font-medium text-slate-400 truncate max-w-[160px]">
                   {activeProjetoMacro.nome}
                 </span>
                 <ChevronRight className="hidden xl:block w-3.5 h-3.5 text-slate-600 flex-shrink-0" />
               </>
             )}
 
-            {/* Seletor Rápido de Obra Ativa */}
+            {/* Seletor Rápido de Fase / Obra (apenas do Cliente ativo) */}
             <select
               value={activeProject?.id || ''}
               onChange={(e) => {
                 if (e.target.value === '__new__') {
                   onOpenNewProject();
-                } else {
+                } else if (e.target.value) {
                   onSelectProject(e.target.value);
                 }
               }}
-              className="bg-[#0f172a] hover:bg-[#162035] border border-slate-700/80 rounded-lg px-2.5 py-1 text-xs font-bold text-white outline-none cursor-pointer pr-6 transition-colors truncate max-w-[230px] sm:max-w-[300px]"
+              className="bg-[#0f172a] hover:bg-[#162035] border border-slate-700/80 rounded-lg px-2.5 py-1 text-xs font-bold text-white outline-none cursor-pointer pr-6 transition-colors truncate max-w-[220px] sm:max-w-[280px]"
             >
+              {projects.length === 0 && (
+                <option value="" className="bg-slate-900 text-slate-400">
+                  Nenhuma fase cadastrada
+                </option>
+              )}
               {projects.map((p) => (
                 <option key={p.id} value={p.id} className="bg-slate-900 text-white">
                   {p.codigoObra ? `[${p.codigoObra}] ` : ''}{p.nome}
                 </option>
               ))}
               <option value="__new__" className="bg-slate-900 text-amber-400 font-bold">
-                + Nova Obra...
+                + Nova Fase / Obra...
               </option>
             </select>
 
-            <div className="hidden sm:flex items-center gap-1.5 text-xs ml-1">
-              <span
-                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${statusConfig.cls}`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${statusConfig.dot}`} />
-                {statusConfig.label}
-              </span>
-            </div>
+            {activeProject && (
+              <div className="hidden sm:flex items-center gap-1.5 text-xs ml-1">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${statusConfig.cls}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${statusConfig.dot}`} />
+                  {statusConfig.label}
+                </span>
+              </div>
+            )}
+            <button
+              onClick={() => onNavigateTab('repositorio_nfs')}
+              className="hidden 2xl:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-semibold text-amber-300"
+              title="Abrir Repositório de NFs do Cliente"
+            >
+              <FileStack className="w-3 h-3" />
+              <span>NFs do Cliente</span>
+            </button>
           </div>
         )}
 
@@ -181,7 +250,7 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Direita: Controles Contextuais */}
       <div className="flex items-center gap-2 flex-shrink-0">
-        {!isGlobalScope && !isCommonScope && onToggleEditMode && (
+        {!isGlobalScope && !isCommonScope && Boolean(activeProject) && onToggleEditMode && (
           <button
             onClick={() => onToggleEditMode(!editModeEnabled)}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all ${
@@ -202,7 +271,7 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         )}
 
-        {!isGlobalScope && !isCommonScope && onExportCSV && (
+        {!isGlobalScope && !isCommonScope && Boolean(activeProject) && onExportCSV && (
           <button
             onClick={onExportCSV}
             className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition-colors"
@@ -219,10 +288,10 @@ export const Header: React.FC<HeaderProps> = ({
           title="Recarregar versão mais recente e limpar cache PWA"
         >
           <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
-          <span className="hidden sm:inline text-[11px] font-mono">v3.0</span>
+          <span className="hidden sm:inline text-[11px] font-mono">v3.2</span>
         </button>
 
-        {!isGlobalScope && !isCommonScope && onOpenPrintBudget && (
+        {!isGlobalScope && !isCommonScope && Boolean(activeProject) && onOpenPrintBudget && (
           <button
             onClick={onOpenPrintBudget}
             className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition-colors"
@@ -233,7 +302,7 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         )}
 
-        {!isGlobalScope && !isCommonScope && onOpenAddItem && (
+        {!isGlobalScope && !isCommonScope && Boolean(activeProject) && onOpenAddItem && (
           <button
             onClick={onOpenAddItem}
             className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs transition-all shadow-sm active:scale-95"

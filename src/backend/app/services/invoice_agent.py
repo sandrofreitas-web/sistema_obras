@@ -13,6 +13,7 @@ import os
 import re
 import json
 import base64
+import hashlib
 import logging
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
@@ -47,12 +48,42 @@ def _normalize_unit(raw_unit: Optional[str]) -> str:
         return "l"
     if u in ["pc", "pç", "peca", "peça", "peças", "un", "und", "unidade"]:
         return "un"
+    if u in ["sv", "serv", "serviço", "servico", "diaria", "diária"]:
+        return "sv"
     return "un"
 
 
 def _infer_category(descricao: str) -> str:
     """Classifica semanticamente o item no agrupamento de insumos da obra."""
     d = descricao.lower()
+    if any(
+        w in d
+        for w in [
+            "mao de obra",
+            "mão de obra",
+            "diaria",
+            "diária",
+            "instalacao",
+            "instalação",
+            "servico",
+            "serviço",
+            "frete",
+            "empreitada",
+            "eletricista",
+            "fiação",
+            "fiacao",
+            "cacamba",
+            "caçamba",
+            "entulho",
+            "locacao",
+            "locação",
+            "retirada",
+            "aterramento",
+            "montagem",
+            "reparo",
+        ]
+    ):
+        return "Mão de Obra e Serviços"
     if any(w in d for w in ["porcelanato", "piso", "revestimento", "azulejo", "rodapé", "soleira", "pastilha"]):
         return "Revestimento"
     if any(w in d for w in ["cimento", "argamassa", "areia", "brita", "rejunte", "gesso", "bloco", "tijolo"]):
@@ -65,8 +96,6 @@ def _infer_category(descricao: str) -> str:
         return "Tintas e Pintura"
     if any(w in d for w in ["fechadura", "dobradiça", "prego", "parafuso", "bucha", "disco", "broca", "espátula"]):
         return "Ferragens e Ferramentas"
-    if any(w in d for w in ["mao de obra", "diaria", "instalacao", "servico", "frete"]):
-        return "Mão de Obra e Serviços"
     return "Materiais Gerais"
 
 
@@ -176,22 +205,22 @@ def parse_invoice_multimodal(file_bytes: bytes, mime_type: str, filename: str) -
 
     system_instruction = (
         "Você é o Agente Especialista em Ingestão Fiscal e Suprimentos de Construção Civil do Sistema de Obras (ObraCerta / ICENV). "
-        "Sua missão é inspecionar minuciosamente este documento (que pode ser DANFE de NF-e A4, Cupom Fiscal Eletrônico NFC-e em bobina térmica estreita, "
-        "CF-e SAT de São Paulo, foto de cupom de balcão amassado ou canhoto de depósito tipo JER, Telhanorte, Sodimac, Leroy Merlin) "
+        "Sua missão é inspecionar minuciosamente este documento — que pode ser DANFE de NF-e A4, DANFSe v2.0 / NFS-e (Nota Fiscal de Serviços Eletrônica de empreitada, eletricista, caçamba/locação), "
+        "Cupom Fiscal Eletrônico NFC-e em bobina térmica, CF-e SAT, foto de cupom ou canhoto de depósito (JER, Telhanorte, Sodimac, Leroy Merlin) — "
         "e extrair dados estruturados fiéis em formato JSON estrito.\n\n"
         "REGRAS DE EXTRAÇÃO:\n"
-        "1. Fornecedor: Identifique a Razão Social ou Nome Fantasia claro (ex: 'Telhanorte', 'Sodimac', 'JER Materiais de Construção', 'Leroy Merlin', etc.).\n"
-        "2. Identificação da Nota: Número da NF, Cupom ou Extrato SAT, Série e Chave de Acesso (se houver).\n"
-        "3. Data: Data da emissão ou compra no formato YYYY-MM-DD. Se ano for ambíguo, considere 2026.\n"
-        "4. Valores: Valor total líquido pago (float), valor do frete e desconto se destacados.\n"
-        "5. Forma de Pagamento: Escolha entre ['pix', 'cartao_credito', 'cartao_debito', 'boleto', 'transferencia', 'dinheiro'].\n"
-        "6. Itens Faturados: Tabela de produtos comprados:\n"
-        "   - descricao: Nome claro e normalizado do insumo (ex: 'Porcelanato Bianco di Lucca 84x84', 'Argamassa AC-III Cinza 20kg').\n"
-        "   - quantidade: Quantidade numérica comprada (float).\n"
-        "   - unidade: Normalizada entre 'un', 'cx', 'saco', 'm²', 'm', 'kg', 'l'.\n"
-        "   - valor_unitario: Preço unitário real pago (float).\n"
-        "   - valor_total: Preço total daquela linha de item (float).\n"
-        "7. Se for um comprovante resumido de maquininha de cartão sem lista de itens, gere 1 item consolidado: descricao='Materiais e Insumos Diversos (Comprovante Balcão)' com o valor total pago.\n"
+        "1. Fornecedor / Prestador: Identifique a Razão Social ou Nome Fantasia e CNPJ de quem vendeu ou prestou o serviço. "
+        "IMPORTANTE em DANFSe / NFS-e: extraia SEMPRE os dados do bloco PRESTADOR / FORNECEDOR e NUNCA do TOMADOR / ADQUIRENTE (Igreja).\n"
+        "2. Identificação da Nota: Número da NF, NFS-e, Cupom ou Extrato SAT, Série e Chave de Acesso completa (se houver).\n"
+        "3. Data: Data da emissão, competência ou compra no formato YYYY-MM-DD. Se ano for ambíguo, considere 2026.\n"
+        "4. Valores: Valor total líquido pago (float — em NFS-e use VALOR LÍQUIDO DA NFS-e / VALOR DO SERVIÇO), frete e desconto se destacados.\n"
+        "5. Forma de Pagamento: Escolha entre ['pix', 'cartao_credito', 'cartao_debito', 'boleto', 'transferencia', 'dinheiro']. "
+        "Se Informações Complementares de NFS-e mencionar CHAVE PIX, use 'pix'; se mencionar dados bancários sem PIX, use 'transferencia'.\n"
+        "6. Itens ou Serviços Faturados:\n"
+        "   - Para compras de materiais: extraia cada produto com descricao, quantidade, unidade ('un', 'cx', 'saco', 'm²', 'm', 'kg', 'l'), valor_unitario e valor_total.\n"
+        "   - Para NFS-e / Notas de Serviço (mão de obra, eletricista, locação de caçamba/equipamentos): extraia o(s) serviço(s) descritos em 'Descrição do Serviço' com unidade 'sv' "
+        "(se o valor total do serviço for global para a nota inteira, gere 1 item consolidado resumindo o serviço completo com quantidade=1, unidade='sv', valor_unitario=valor_total=valor_liquido).\n"
+        "7. Se for comprovante resumido de maquininha sem itens, gere 1 item consolidado com o valor total pago.\n"
         "8. Responda APENAS com o objeto JSON válido, sem texto introdutório ou markdown extra."
     )
 
@@ -221,11 +250,11 @@ def parse_invoice_multimodal(file_bytes: bytes, mime_type: str, filename: str) -
     )
 
     models_to_try = [
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-3.1-flash-lite",
         "gemini-3.8-flash",
-        "gemini-3.7-flash",
-        "gemini-flash-latest",
         "gemini-3.5-flash",
-        "gemini-2.5-flash-lite",
     ]
     last_error = None
 
@@ -252,7 +281,7 @@ def parse_invoice_multimodal(file_bytes: bytes, mime_type: str, filename: str) -
         }
 
         try:
-            with httpx.Client(timeout=45.0) as client:
+            with httpx.Client(timeout=20.0) as client:
                 res = client.post(url, json=payload)
                 if res.status_code == 200:
                     data = res.json()
@@ -431,10 +460,11 @@ def process_invoice_file(
     db: Session,
 ) -> IngestaoNotaFiscalResponse:
     """
-    Ponto de entrada unificado para processamento de Notas Fiscais e Cupons Fiscais.
+    Ponto de entrada unificado para processamento de Notas Fiscais, NFS-e de Serviços e Cupons Fiscais.
     Detecta automaticamente o formato (XML vs PDF/Imagem) e executa o fluxo agêntico.
     """
     ext = os.path.splitext(filename.lower())[1]
+    file_sha256 = hashlib.sha256(file_bytes).hexdigest()
 
     # 1. Caminho XML
     if ext == ".xml" or b"<nfeProc" in file_bytes[:500] or b"<NFe" in file_bytes[:500]:
@@ -483,4 +513,5 @@ def process_invoice_file(
         confianca_geral=float(res_dict.get("confianca_geral", 0.95)),
         observacoes=res_dict.get("observacoes"),
         arquivo_nome=filename,
+        arquivo_hash_sha256=file_sha256,
     )

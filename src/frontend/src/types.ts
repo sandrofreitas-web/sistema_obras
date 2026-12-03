@@ -225,6 +225,7 @@ export interface NotaFiscalExtraida {
   confiancaGeral: number;
   observacoes?: string;
   arquivoNome?: string;
+  arquivoHashSha256?: string;
 }
 
 export interface FotoDiario {
