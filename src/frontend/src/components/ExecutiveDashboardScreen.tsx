@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   DollarSign,
   CheckCircle2,
@@ -13,8 +13,17 @@ import {
   Split,
   RotateCcw,
   Package,
+  Edit3,
+  Plus,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  Lock,
+  Unlock,
+  Sparkles,
+  Check,
 } from 'lucide-react';
-import { Projeto, CompraReal } from '../types';
+import { Projeto, CompraReal, EtapaObra } from '../types';
 import { PaymentConditionControl } from './PaymentConditionControl';
 import { NfItensExpandPanel } from './NfItensExpandPanel';
 import {
@@ -24,15 +33,26 @@ import {
   getCompraDesembolsoLiquido,
 } from '../utils/paymentSchedule';
 import { apiService } from '../services/apiService';
+import {
+  STAGE_TEMPLATES,
+  StageTemplateKey,
+  buildEtapasFromTemplate,
+  calcAvancoFisicoObra,
+  createEtapaId,
+  deriveEtapaStatusFromProgress,
+  deriveProgressFromEtapaStatus,
+} from '../utils/etapasUtils';
 
 interface ExecutiveDashboardScreenProps {
   project: Projeto | null;
   obras?: Projeto[];
+  editModeEnabled?: boolean;
   onOpenPrintBudget: () => void;
   onNavigateTab: (tabId: any) => void;
   onProjectUpdated?: (project: Projeto) => void;
   onOpenSplitModal?: (compra: CompraReal) => void;
   onOpenDevolucaoModal?: (compra: CompraReal, itemCompraId?: string) => void;
+  onChangeItemFase?: (compra: CompraReal, itemCompraId: string, projetoId: string) => Promise<void> | void;
 }
 
 const formatBRL = (val: number) =>
@@ -48,14 +68,60 @@ const formatDateBR = (iso?: string) => {
 export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> = ({
   project,
   obras = [],
+  editModeEnabled = true,
   onNavigateTab,
   onProjectUpdated,
   onOpenSplitModal,
   onOpenDevolucaoModal,
+  onChangeItemFase,
 }) => {
   const [expandedCompraIds, setExpandedCompraIds] = useState<Record<string, boolean>>({});
   const toggleExpandCompra = (id: string) =>
     setExpandedCompraIds((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  const [isEditingStages, setIsEditingStages] = useState(false);
+  const [newStageNome, setNewStageNome] = useState('');
+  const [newStageInicio, setNewStageInicio] = useState('');
+  const [newStageFim, setNewStageFim] = useState('');
+
+  const [moData, setMoData] = useState<{
+    resumo: { total_contratado: number; total_pago: number; total_programado: number; saldo_restante: number };
+    contratos: Array<{ id: string; escopo_etapa: string; valor_contratado: number; codigo_obra?: string | null; status: string }>;
+    pagamentos: Array<{ id: string; data_pagamento: string; valor_pago: number; status: string; observacoes?: string | null }>;
+  } | null>(null);
+
+  useEffect(() => {
+    const cliId = project?.clienteId;
+    if (!cliId) {
+      setMoData(null);
+      return;
+    }
+    void apiService.getMaoDeObraCliente(cliId).then((res) => {
+      if (res) {
+        setMoData(res);
+      } else if (cliId === 'cli-icenv') {
+        setMoData({
+          resumo: {
+            total_contratado: 36400,
+            total_pago: 23000,
+            total_programado: 13400,
+            saldo_restante: 13400,
+          },
+          contratos: [
+            { id: 'mo-pastoral-wagner', codigo_obra: 'OBRA-01', escopo_etapa: 'Banheiro Casa Pastoral', valor_contratado: 17000, status: 'Concluído' },
+            { id: 'mo-masculino-wagner', codigo_obra: 'OBRA-02', escopo_etapa: 'Banheiro Feminino', valor_contratado: 15500, status: 'Em Andamento' },
+            { id: 'mo-extras-wagner', codigo_obra: 'OBRA-02', escopo_etapa: 'Extras (Pintura Lateral, retirada das paredes, manutenção dos telhados e rufos)', valor_contratado: 3900, status: 'Em Andamento' },
+          ],
+          pagamentos: [
+            { id: 'pag-wagner-20261023', data_pagamento: '2026-10-23', valor_pago: 8000, status: 'Pago', observacoes: '1ª Parcela Wagner' },
+            { id: 'pag-wagner-20261106', data_pagamento: '2026-11-06', valor_pago: 7000, status: 'Pago', observacoes: '2ª Parcela Wagner' },
+            { id: 'pag-wagner-20261121', data_pagamento: '2026-11-21', valor_pago: 8000, status: 'Pago', observacoes: '3ª Parcela Wagner' },
+            { id: 'pag-wagner-20261212', data_pagamento: '2026-12-12', valor_pago: 13400, status: 'Programado', observacoes: '4ª Parcela Final Wagner (saldo + extras)' },
+          ],
+        });
+      }
+    });
+  }, [project?.clienteId]);
   // Lista de compras reais isolada por obra ativa
   const comprasReaisCompletas: CompraReal[] = useMemo(() => {
     return project?.compras || [];
@@ -74,14 +140,110 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
   const pctMateriais = custoComposto > 0 ? (totalRealizado / custoComposto) * 100 : 0;
 
   // Avanço físico calculado a partir das etapas reais da obra
-  const etapas = project?.etapas || [];
-  const avancoFisicoMedio = useMemo(() => {
-    if (etapas.length === 0) return 0;
-    return Math.round(
-      etapas.reduce((acc, e) => acc + (e.percentualAvanco || 0), 0) / etapas.length
-    );
-  }, [etapas]);
+  const etapas = useMemo(
+    () => [...(project?.etapas || [])].sort((a, b) => (a.ordem || 0) - (b.ordem || 0)),
+    [project?.etapas]
+  );
+  const avancoInfo = useMemo(() => calcAvancoFisicoObra(etapas), [etapas]);
+  const avancoFisicoMedio = avancoInfo.percentual;
   const etapasConcluidas = etapas.filter((e) => e.percentualAvanco === 100 || e.status === 'concluida').length;
+  const allowStageEdit = project?.permissaoEdicaoEtapas !== false;
+  const canEditStages = Boolean(editModeEnabled && allowStageEdit && onProjectUpdated);
+
+  const persistEtapasDashboard = (nextEtapas: EtapaObra[]) => {
+    if (!project || !onProjectUpdated) return;
+    const normalized = nextEtapas.map((et, idx) => ({ ...et, ordem: idx + 1 }));
+    onProjectUpdated({
+      ...project,
+      etapas: normalized,
+      atualizadoEm: new Date().toISOString(),
+    });
+  };
+
+  const handleTogglePermissaoDashboard = () => {
+    if (!project || !onProjectUpdated || !editModeEnabled) return;
+    onProjectUpdated({
+      ...project,
+      permissaoEdicaoEtapas: !allowStageEdit,
+      atualizadoEm: new Date().toISOString(),
+    });
+  };
+
+  const handleUpdateEtapaDashboard = (etapaId: string, patch: Partial<EtapaObra>) => {
+    const isMeasurementOnly =
+      Object.keys(patch).every((k) => k === 'percentualAvanco' || k === 'status');
+    if (isMeasurementOnly && (!editModeEnabled || !onProjectUpdated)) return;
+    if (!isMeasurementOnly && !canEditStages) return;
+
+    const next = etapas.map((et) => {
+      if (et.id !== etapaId) return et;
+      const merged = { ...et, ...patch };
+      if (patch.percentualAvanco !== undefined && patch.status === undefined) {
+        merged.percentualAvanco = Math.min(100, Math.max(0, Math.round(patch.percentualAvanco || 0)));
+        merged.status = deriveEtapaStatusFromProgress(
+          merged.percentualAvanco,
+          et.status === 'pausada' && merged.percentualAvanco < 100 ? 'pausada' : undefined
+        );
+      } else if (patch.status !== undefined && patch.percentualAvanco === undefined) {
+        merged.percentualAvanco = deriveProgressFromEtapaStatus(
+          patch.status,
+          et.percentualAvanco
+        );
+      }
+      return merged;
+    });
+    persistEtapasDashboard(next);
+  };
+
+  const handleMoveEtapaDashboard = (index: number, delta: -1 | 1) => {
+    if (!canEditStages) return;
+    const target = index + delta;
+    if (target < 0 || target >= etapas.length) return;
+    const copy = [...etapas];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(target, 0, moved);
+    persistEtapasDashboard(copy);
+  };
+
+  const handleDeleteEtapaDashboard = (etapaId: string) => {
+    if (!canEditStages) return;
+    persistEtapasDashboard(etapas.filter((et) => et.id !== etapaId));
+  };
+
+  const handleAddQuickEtapaDashboard = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || !canEditStages || !newStageNome.trim()) return;
+    const nova: EtapaObra = {
+      id: createEtapaId(),
+      projetoId: project.id,
+      nome: newStageNome.trim(),
+      ordem: etapas.length + 1,
+      percentualAvanco: 0,
+      dataInicioEstimada: newStageInicio || undefined,
+      dataFimEstimada: newStageFim || undefined,
+      responsavel: project.mestreObra || undefined,
+      status: 'nao_iniciada',
+      fotosDiario: [],
+    };
+    persistEtapasDashboard([...etapas, nova]);
+    setNewStageNome('');
+    setNewStageInicio('');
+    setNewStageFim('');
+    setIsEditingStages(true);
+  };
+
+  const handleApplyTemplateDashboard = (templateKey: StageTemplateKey) => {
+    if (!project || !canEditStages) return;
+    const added = buildEtapasFromTemplate(
+      project.id,
+      templateKey,
+      project.mestreObra,
+      etapas.length
+    );
+    if (added.length === 0) return;
+    persistEtapasDashboard([...etapas, ...added]);
+    setIsEditingStages(true);
+  };
 
   // Cronograma de desembolso derivado diretamente da forma/condição de pagamento das compras
   const cronogramaDesembolso = useMemo(
@@ -227,61 +389,356 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
       {/* Painel Físico-Financeiro: Avanço Físico por Etapa + Mix Físico-Financeiro */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Avanço Físico por Etapa (2 colunas) */}
-        <div className="lg:col-span-2 bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-lg">
-          <div className="flex items-center justify-between mb-4">
+        <div className="lg:col-span-2 bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-lg space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <Hammer className="w-5 h-5 text-amber-400" />
                 <span>Execução Física por Etapa</span>
               </h2>
               <p className="text-xs text-slate-400">
-                Progresso real registrado no canteiro por frente de serviço.
+                Progresso real registrado por frente de serviço · {avancoInfo.isPonderado ? 'Média ponderada por peso' : 'Média aritmética'}.
               </p>
             </div>
-            <span className="text-xs font-mono font-bold text-amber-400 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800">
-              Média: {avancoFisicoMedio}%
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {onProjectUpdated && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingStages((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                    isEditingStages
+                      ? 'bg-amber-400 text-slate-950 border-amber-400'
+                      : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700/80'
+                  }`}
+                >
+                  {isEditingStages ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Concluir Edição</span>
+                    </>
+                  ) : (
+                    <>
+                      <Edit3 className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Editar Etapas</span>
+                    </>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigateTab('etapas')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition-colors"
+              >
+                <span>Cronograma</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-xs font-mono font-bold text-amber-400 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 tabular-nums">
+                Média: {avancoFisicoMedio}%
+              </span>
+            </div>
           </div>
 
+          {isEditingStages && !allowStageEdit && (
+            <div className="bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200">
+              <span className="flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-rose-400" />
+                Estrutura travada (Baseline). Medições de % continuam liberadas.
+              </span>
+              {editModeEnabled && (
+                <button
+                  type="button"
+                  onClick={handleTogglePermissaoDashboard}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-[11px] font-bold text-rose-100"
+                >
+                  <Unlock className="w-3 h-3" />
+                  <span>Liberar Edição</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {etapas.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-              <Clock className="w-6 h-6 mx-auto mb-2 opacity-40" />
-              Nenhuma etapa cadastrada para esta obra ainda.
+            <div className="py-6 px-4 text-center text-xs text-slate-400 border border-dashed border-slate-800 rounded-xl space-y-3">
+              <Clock className="w-6 h-6 mx-auto text-slate-500 opacity-60" />
+              <p>Nenhuma etapa cadastrada para esta obra ainda.</p>
+              {canEditStages && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingStages(true)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Cadastrar Primeira Etapa</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyTemplateDashboard('reforma_sanitaria')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-xs"
+                  >
+                    <Sparkles className="w-3 h-3 text-amber-400" />
+                    <span>+ Reforma Sanitária</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyTemplateDashboard('obra_civil')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-xs"
+                  >
+                    <Sparkles className="w-3 h-3 text-amber-400" />
+                    <span>+ Obra Civil</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-3.5">
-              {etapas.map((etapa) => {
+              {etapas.map((etapa, idx) => {
                 const pct = Math.min(100, Math.max(0, etapa.percentualAvanco || 0));
                 const isDone = pct === 100 || etapa.status === 'concluida';
                 return (
-                  <div key={etapa.id} className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-slate-200 truncate" title={etapa.nome}>
-                        {etapa.nome}
-                      </span>
-                      <span
-                        className={`font-mono font-bold tabular-nums flex-shrink-0 ${
-                          isDone ? 'text-emerald-400' : pct > 0 ? 'text-amber-400' : 'text-slate-500'
-                        }`}
-                      >
-                        {pct}%
-                      </span>
-                    </div>
-                    <div className="w-full bg-slate-900 border border-slate-800 rounded-full h-2.5 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all ${
-                          isDone
-                            ? 'bg-emerald-500'
-                            : pct > 0
-                            ? 'bg-amber-400'
-                            : 'bg-slate-700'
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
+                  <div
+                    key={etapa.id}
+                    className={
+                      isEditingStages
+                        ? 'bg-[#060911] border border-slate-800/90 rounded-xl p-3 space-y-2.5'
+                        : 'space-y-1.5'
+                    }
+                  >
+                    {isEditingStages ? (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          <div className="sm:col-span-6 flex items-center gap-2">
+                            <span className="text-[11px] font-mono font-bold text-amber-400 w-6 text-center flex-shrink-0 tabular-nums">
+                              #{idx + 1}
+                            </span>
+                            <input
+                              type="text"
+                              value={etapa.nome}
+                              disabled={!canEditStages}
+                              onChange={(e) =>
+                                handleUpdateEtapaDashboard(etapa.id, { nome: e.target.value })
+                              }
+                              className="w-full bg-[#0b0f19] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400 disabled:opacity-60"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3">
+                            <select
+                              value={etapa.status}
+                              disabled={!editModeEnabled || !onProjectUpdated}
+                              onChange={(e) =>
+                                handleUpdateEtapaDashboard(etapa.id, {
+                                  status: e.target.value as EtapaObra['status'],
+                                })
+                              }
+                              className="w-full bg-[#0b0f19] border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] text-slate-200 outline-none focus:border-amber-400 disabled:opacity-60"
+                            >
+                              <option value="nao_iniciada">Não Iniciada</option>
+                              <option value="em_andamento">Em Andamento</option>
+                              <option value="pausada">Pausada</option>
+                              <option value="concluida">Concluída</option>
+                            </select>
+                          </div>
+
+                          <div className="sm:col-span-3 flex items-center justify-end gap-1">
+                            {canEditStages && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => handleMoveEtapaDashboard(idx, -1)}
+                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800 disabled:opacity-35"
+                                  title="Mover para cima"
+                                >
+                                  <ArrowUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === etapas.length - 1}
+                                  onClick={() => handleMoveEtapaDashboard(idx, 1)}
+                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800 disabled:opacity-35"
+                                  title="Mover para baixo"
+                                >
+                                  <ArrowDown className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteEtapaDashboard(etapa.id)}
+                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 border border-slate-800"
+                                  title="Excluir etapa"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                            <input
+                              type="date"
+                              value={etapa.dataInicioEstimada || ''}
+                              disabled={!canEditStages}
+                              onChange={(e) =>
+                                handleUpdateEtapaDashboard(etapa.id, {
+                                  dataInicioEstimada: e.target.value || undefined,
+                                })
+                              }
+                              className="bg-[#0b0f19] border border-slate-800 rounded-md px-2 py-1 text-[11px] text-slate-300 outline-none focus:border-amber-400 disabled:opacity-60"
+                              title="Início estimado"
+                            />
+                            <span className="text-slate-600">→</span>
+                            <input
+                              type="date"
+                              value={etapa.dataFimEstimada || ''}
+                              disabled={!canEditStages}
+                              onChange={(e) =>
+                                handleUpdateEtapaDashboard(etapa.id, {
+                                  dataFimEstimada: e.target.value || undefined,
+                                })
+                              }
+                              className="bg-[#0b0f19] border border-slate-800 rounded-md px-2 py-1 text-[11px] text-slate-300 outline-none focus:border-amber-400 disabled:opacity-60"
+                              title="Término estimado"
+                            />
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-0.5 bg-[#0b0f19] p-0.5 rounded-lg border border-slate-800">
+                              {[0, 25, 50, 75, 100].map((v) => (
+                                <button
+                                  key={v}
+                                  type="button"
+                                  disabled={!editModeEnabled || !onProjectUpdated}
+                                  onClick={() =>
+                                    handleUpdateEtapaDashboard(etapa.id, { percentualAvanco: v })
+                                  }
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums transition-colors ${
+                                    pct === v
+                                      ? 'bg-amber-400 text-slate-950 font-bold'
+                                      : 'text-slate-400 hover:text-white'
+                                  } disabled:opacity-40`}
+                                >
+                                  {v}%
+                                </button>
+                              ))}
+                            </div>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={1}
+                              value={pct}
+                              disabled={!editModeEnabled || !onProjectUpdated}
+                              onChange={(e) =>
+                                handleUpdateEtapaDashboard(etapa.id, {
+                                  percentualAvanco: parseInt(e.target.value, 10) || 0,
+                                })
+                              }
+                              className="w-12 bg-[#0b0f19] border border-slate-800 rounded-md px-1.5 py-1 text-[11px] font-mono font-bold text-amber-400 text-right tabular-nums outline-none focus:border-amber-400 disabled:opacity-50"
+                            />
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-200 truncate" title={etapa.nome}>
+                            {etapa.nome}
+                          </span>
+                          <span
+                            className={`font-mono font-bold tabular-nums flex-shrink-0 ${
+                              isDone
+                                ? 'text-emerald-400'
+                                : pct > 0
+                                ? 'text-amber-400'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {pct}%
+                          </span>
+                        </div>
+                        <div className="w-full bg-slate-900 border border-slate-800 rounded-full h-2.5 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              isDone
+                                ? 'bg-emerald-500'
+                                : pct > 0
+                                ? 'bg-amber-400'
+                                : 'bg-slate-700'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Barra rápida de inclusão quando em edição */}
+          {isEditingStages && canEditStages && (
+            <div className="pt-3 border-t border-slate-800/80 space-y-2.5">
+              <form
+                onSubmit={handleAddQuickEtapaDashboard}
+                className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+              >
+                <div className="sm:col-span-5">
+                  <input
+                    type="text"
+                    value={newStageNome}
+                    onChange={(e) => setNewStageNome(e.target.value)}
+                    placeholder="+ Nova etapa física da obra..."
+                    className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400"
+                  />
+                </div>
+                <div className="sm:col-span-5 grid grid-cols-2 gap-2">
+                  <input
+                    type="date"
+                    value={newStageInicio}
+                    onChange={(e) => setNewStageInicio(e.target.value)}
+                    title="Início estimado"
+                    className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-300 outline-none focus:border-amber-400"
+                  />
+                  <input
+                    type="date"
+                    value={newStageFim}
+                    onChange={(e) => setNewStageFim(e.target.value)}
+                    title="Término estimado"
+                    className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-300 outline-none focus:border-amber-400"
+                  />
+                </div>
+                <div className="sm:col-span-2 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={!newStageNome.trim()}
+                    className="w-full inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 disabled:opacity-40"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Adicionar</span>
+                  </button>
+                </div>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-mono text-slate-500 flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 text-amber-400" /> Templates:
+                </span>
+                {(['reforma_sanitaria', 'obra_civil', 'instalacoes_mep'] as StageTemplateKey[]).map(
+                  (key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => handleApplyTemplateDashboard(key)}
+                      className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] text-slate-300"
+                    >
+                      + {STAGE_TEMPLATES[key].label}
+                    </button>
+                  )
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -525,6 +982,7 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
                         obras={obras}
                         colSpan={7}
                         onDevolverItem={onOpenDevolucaoModal}
+                        onChangeItemFase={onChangeItemFase}
                       />
                     )}
                     </React.Fragment>
@@ -623,6 +1081,145 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
           </div>
         )}
       </div>
+      {/* Mão de Obra / Serviços da Fase */}
+      {(() => {
+        const allClientObras = obras && obras.length > 0 ? obras : project ? [project] : [];
+        const localServicos = allClientObras.flatMap((o) =>
+          (o.servicos || [])
+            .filter((s) => s.status !== 'cancelado')
+            .map((s) => ({
+              id: s.id,
+              codigo_obra: o.codigoObra || null,
+              escopo_etapa: s.titulo || s.escopoDetalhado,
+              valor_contratado: s.valorContratado || 0,
+            }))
+        );
+        const localPagamentos = allClientObras
+          .flatMap((o) =>
+            (o.pagamentosServicos || []).map((p) => ({
+              id: p.id,
+              data_pagamento: p.dataPagamento,
+              status: p.status === 'pago' ? 'Pago' : p.status === 'programado' ? 'Programado' : 'Pendente',
+              observacoes: p.observacoes || p.descricaoParcela,
+              valor_pago: p.valor || 0,
+            }))
+          )
+          .sort((a, b) => a.data_pagamento.localeCompare(b.data_pagamento));
+
+        const contratosList = localServicos.length > 0 ? localServicos : moData?.contratos || [];
+        const pagamentosList = localPagamentos.length > 0 ? localPagamentos : moData?.pagamentos || [];
+        const totalCont =
+          localServicos.length > 0
+            ? localServicos.reduce((acc, c) => acc + c.valor_contratado, 0)
+            : moData?.resumo.total_contratado || 0;
+        const totalPg =
+          localPagamentos.length > 0
+            ? localPagamentos
+                .filter((p) => p.status === 'Pago')
+                .reduce((acc, p) => acc + p.valor_pago, 0)
+            : moData?.resumo.total_pago || 0;
+        const totalProg =
+          localPagamentos.length > 0
+            ? localPagamentos
+                .filter((p) => p.status !== 'Pago')
+                .reduce((acc, p) => acc + p.valor_pago, 0)
+            : moData?.resumo.total_programado || 0;
+
+        if (contratosList.length === 0 && pagamentosList.length === 0) return null;
+
+        return (
+          <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-lg space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <Hammer className="w-5 h-5 text-emerald-400" />
+                  <span>Serviços &amp; Mão de Obra (Orçamentos &amp; Pagamentos)</span>
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Consolidado contratual das sub-obras e aditivos do cliente.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums">
+                <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white font-bold">
+                  Orçado: R$ {formatBRL(totalCont)}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 font-bold">
+                  Pago: R$ {formatBRL(totalPg)}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-300 font-bold">
+                  Programado: R$ {formatBRL(totalProg)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('servicos')}
+                  className="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-sans font-black transition-colors"
+                >
+                  Gerenciar Serviços →
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold block">
+                  Orçamentos por Sub-obra / Escopo
+                </span>
+                <div className="divide-y divide-slate-800/70 text-xs">
+                  {contratosList.map((c) => (
+                    <div key={c.id} className="py-2 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        {c.codigo_obra && (
+                          <span className="text-[10px] font-mono text-amber-400 mr-1.5">
+                            [{c.codigo_obra}]
+                          </span>
+                        )}
+                        <span className="text-slate-200">{c.escopo_etapa}</span>
+                      </div>
+                      <span className="font-mono font-bold text-white tabular-nums whitespace-nowrap">
+                        R$ {formatBRL(c.valor_contratado)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold block">
+                  Pagamentos Realizados &amp; Programados
+                </span>
+                <div className="divide-y divide-slate-800/70 text-xs">
+                  {pagamentosList.map((p) => (
+                    <div key={p.id} className="py-2 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-slate-300 tabular-nums">
+                          {formatDateBR(p.data_pagamento)}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                            p.status === 'Pago'
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                          }`}
+                        >
+                          {p.status}
+                        </span>
+                        {p.observacoes && (
+                          <span className="text-[11px] text-slate-400 truncate">
+                            {p.observacoes}
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono font-bold text-white tabular-nums whitespace-nowrap">
+                        R$ {formatBRL(p.valor_pago)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

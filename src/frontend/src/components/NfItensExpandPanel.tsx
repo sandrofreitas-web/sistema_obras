@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Package, RotateCcw, Search, Layers, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Package, RotateCcw, Search, Layers, CheckCircle2, AlertCircle, ChevronDown } from 'lucide-react';
 import { CompraReal, Projeto } from '../types';
 
 interface NfItensExpandPanelProps {
@@ -7,6 +7,7 @@ interface NfItensExpandPanelProps {
   obras?: Projeto[];
   colSpan: number;
   onDevolverItem?: (compra: CompraReal, itemCompraId: string) => void;
+  onChangeItemFase?: (compra: CompraReal, itemCompraId: string, projetoId: string) => Promise<void> | void;
 }
 
 const formatBRL = (val: number) =>
@@ -17,8 +18,10 @@ export const NfItensExpandPanel: React.FC<NfItensExpandPanelProps> = ({
   obras = [],
   colSpan,
   onDevolverItem,
+  onChangeItemFase,
 }) => {
   const [search, setSearch] = useState('');
+  const [savingItemId, setSavingItemId] = useState<string | null>(null);
   const itens = compra.itensFaturados || [];
   const isDevolucaoDoc = compra.tipoDocumento === 'devolucao_credito';
 
@@ -160,7 +163,49 @@ export const NfItensExpandPanel: React.FC<NfItensExpandPanelProps> = ({
                             </span>
                           )}
                         </td>
-                        <td className="py-2 px-2.5">{renderFaseBadge(it.projetoIdDestino)}</td>
+                        <td className="py-2 px-2.5">
+                          {obras.length > 1 && !isDevolucaoDoc && it.id && onChangeItemFase ? (
+                            <div className="relative inline-block w-full max-w-[210px]">
+                              <select
+                                value={it.projetoIdDestino || compra.projetoId || ''}
+                                disabled={savingItemId === it.id}
+                                onChange={async (e) => {
+                                  const nextPid = e.target.value;
+                                  if (!nextPid || !it.id) return;
+                                  setSavingItemId(it.id);
+                                  try {
+                                    await onChangeItemFase(compra, it.id, nextPid);
+                                  } finally {
+                                    setSavingItemId(null);
+                                  }
+                                }}
+                                title="Alterar fase alocada deste item (recalcula rateio da NF)"
+                                className={`w-full h-7 appearance-none rounded-md border pl-2 pr-6 text-[10px] font-mono outline-none cursor-pointer truncate transition-colors disabled:opacity-50 ${
+                                  (obraMap.get(it.projetoIdDestino || compra.projetoId)?.codigoObra === 'OBRA-02' ||
+                                    (it.projetoIdDestino || compra.projetoId) === 'proj-icenv-masculino')
+                                    ? 'bg-sky-500/10 text-sky-300 border-sky-500/30 focus:border-sky-400'
+                                    : 'bg-amber-400/10 text-amber-300 border-amber-400/30 focus:border-amber-400'
+                                }`}
+                              >
+                                {obras.map((o) => {
+                                  const shortNome = o.nome
+                                    .replace(/^(\d+ª Fase:\s*)/i, '')
+                                    .split('—')[0]
+                                    .trim();
+                                  return (
+                                    <option key={o.id} value={o.id} className="bg-[#0b0f19] text-white">
+                                      {o.codigoObra ? `${o.codigoObra} · ` : ''}
+                                      {shortNome}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                              <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            </div>
+                          ) : (
+                            renderFaseBadge(it.projetoIdDestino)
+                          )}
+                        </td>
                         <td className="py-2 px-2 text-right font-mono tabular-nums">
                           <div>
                             {qtdComp} {it.unidade || 'un'}

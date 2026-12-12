@@ -16,10 +16,13 @@ import {
   Clock,
   PauseCircle,
   FileStack,
+  Wrench,
+  Edit3,
 } from 'lucide-react';
 import { Cliente, Projeto, ProjetoMacro } from '../types';
 import { TabType } from './Navigation';
 import { getCompraSignedValue } from '../utils/paymentSchedule';
+import { calcAvancoFisicoObra } from '../utils/etapasUtils';
 
 interface CockpitScreenProps {
   clientes: Cliente[];
@@ -29,6 +32,7 @@ interface CockpitScreenProps {
   onSelectObraAndNavigate: (obraId: string, tab: TabType) => void;
   onOpenNewObra: (clienteId?: string, projetoMacroId?: string) => void;
   onCreateProjetoMacro: (macro: Omit<ProjetoMacro, 'id' | 'criadoEm'>) => void;
+  onUpdateProjetoMacro?: (macro: ProjetoMacro) => void;
   onNavigateTab: (tab: TabType) => void;
   onOpenClienteRepoNfs?: (clienteId: string) => void;
 }
@@ -44,6 +48,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = ({
   onSelectObraAndNavigate,
   onOpenNewObra,
   onCreateProjetoMacro,
+  onUpdateProjetoMacro,
   onNavigateTab,
   onOpenClienteRepoNfs,
 }) => {
@@ -51,8 +56,9 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = ({
   const [selectedClienteFilter, setSelectedClienteFilter] = useState<string>('todos');
   const [statusFilter, setStatusFilter] = useState<string>('todos');
 
-  // Modal rápido de Novo Projeto (agrupador de obras)
+  // Modal rápido de Novo/Editar Projeto (agrupador de obras)
   const [isNewMacroOpen, setIsNewMacroOpen] = useState(false);
+  const [editingMacroId, setEditingMacroId] = useState<string | null>(null);
   const [macroClienteId, setMacroClienteId] = useState<string>(clientes[0]?.id || '');
   const [macroNome, setMacroNome] = useState('');
   const [macroDesc, setMacroDesc] = useState('');
@@ -63,13 +69,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = ({
         ? (obra.orcamentoMaoObra || 0) + (obra.orcamentoMateriais || 0)
         : obra.orcamentoTeto || 0;
     const realizado = (obra.compras || []).reduce((acc, c) => acc + getCompraSignedValue(c), 0);
-    const avanco =
-      obra.etapas && obra.etapas.length > 0
-        ? Math.round(
-            obra.etapas.reduce((acc, e) => acc + (e.percentualAvanco || 0), 0) /
-              obra.etapas.length
-          )
-        : 0;
+    const avanco = calcAvancoFisicoObra(obra.etapas).percentual;
     const pctGasto = teto > 0 ? Math.min(100, Math.round((realizado / teto) * 100)) : 0;
     return { teto, realizado, saldo: teto - realizado, avanco, pctGasto };
   };
@@ -255,6 +255,13 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = ({
               Orçamentos
             </button>
             <button
+              onClick={() => onSelectObraAndNavigate(obra.id, 'servicos')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition-colors"
+            >
+              <Wrench className="w-3 h-3 text-sky-400" />
+              Serviços
+            </button>
+            <button
               onClick={() => onSelectObraAndNavigate(obra.id, 'execucao')}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition-colors"
             >
@@ -278,12 +285,25 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = ({
   const handleSaveMacro = (e: React.FormEvent) => {
     e.preventDefault();
     if (!macroNome.trim() || !macroClienteId) return;
-    onCreateProjetoMacro({
-      clienteId: macroClienteId,
-      nome: macroNome.trim(),
-      descricao: macroDesc.trim() || undefined,
-      status: 'em_andamento',
-    });
+    if (editingMacroId && onUpdateProjetoMacro) {
+      const existing = projetosMacro.find((m) => m.id === editingMacroId);
+      if (existing) {
+        onUpdateProjetoMacro({
+          ...existing,
+          clienteId: macroClienteId,
+          nome: macroNome.trim(),
+          descricao: macroDesc.trim() || undefined,
+        });
+      }
+    } else {
+      onCreateProjetoMacro({
+        clienteId: macroClienteId,
+        nome: macroNome.trim(),
+        descricao: macroDesc.trim() || undefined,
+        status: 'em_andamento',
+      });
+    }
+    setEditingMacroId(null);
     setMacroNome('');
     setMacroDesc('');
     setIsNewMacroOpen(false);
@@ -315,6 +335,9 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = ({
           </button>
           <button
             onClick={() => {
+              setEditingMacroId(null);
+              setMacroNome('');
+              setMacroDesc('');
               setMacroClienteId(clientes[0]?.id || '');
               setIsNewMacroOpen(true);
             }}
@@ -520,13 +543,30 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = ({
                             </span>
                           </div>
 
-                          <button
-                            onClick={() => onOpenNewObra(cliente.id, macro.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-amber-400 border border-slate-800 transition-colors self-start sm:self-auto"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            Adicionar Obra neste Projeto
-                          </button>
+                          <div className="flex items-center gap-2">
+                            {onUpdateProjetoMacro && (
+                              <button
+                                onClick={() => {
+                                  setEditingMacroId(macro.id);
+                                  setMacroClienteId(macro.clienteId);
+                                  setMacroNome(macro.nome);
+                                  setMacroDesc(macro.descricao || '');
+                                  setIsNewMacroOpen(true);
+                                }}
+                                className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800 transition-colors"
+                                title="Editar Projeto Agrupador"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              onClick={() => onOpenNewObra(cliente.id, macro.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-amber-400 border border-slate-800 transition-colors self-start sm:self-auto"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              Adicionar Obra neste Projeto
+                            </button>
+                          </div>
                         </div>
 
                         {macroObras.length === 0 ? (
@@ -574,10 +614,10 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = ({
           >
             <div>
               <span className="text-[10px] font-mono uppercase text-amber-400 font-bold">
-                Novo Projeto do Cliente
+                {editingMacroId ? 'Editar Projeto do Cliente' : 'Novo Projeto do Cliente'}
               </span>
               <h3 className="text-base font-black text-white mt-0.5">
-                Criar Projeto Agrupador de Obras
+                {editingMacroId ? 'Editar Projeto Agrupador' : 'Criar Projeto Agrupador de Obras'}
               </h3>
             </div>
 

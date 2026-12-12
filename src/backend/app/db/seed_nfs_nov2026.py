@@ -15,9 +15,11 @@ from app.models.entities import (
     Fornecedor,
     ItemCompra,
     ItemProjeto,
+    ItemRequisicao,
     Material,
     NfAlocacaoFase,
     ParcelaPagamento,
+    PrecoCaptura,
 )
 from app.services.nf_split_service import apply_nf_split, create_parcelas_for_compra
 
@@ -60,12 +62,47 @@ def _get_or_create_fornecedor(
     return forn
 
 
+def _consolidate_duplicate_fornecedores(db: Session) -> None:
+    """Unifica fornecedores duplicados (ex.: Telhanorte, Andra, JER, Leroy, Hiper Pedras)."""
+    rules = [
+        ("Telhanorte", "%telha%norte%", "03.840.986/0010-97"),
+        ("Andra Materiais Elétricos", "%andra%", None),
+        ("JER Depósito de Mat. Construção", "%jer %", None),
+        ("Leroy Merlin", "%leroy%", None),
+        ("Hiper Pedras", "%hiper pedras%", None),
+    ]
+    for canonical_name, pattern, canonical_cnpj in rules:
+        matches = (
+            db.query(Fornecedor)
+            .filter(Fornecedor.nome.ilike(pattern))
+            .order_by(Fornecedor.id)
+            .all()
+        )
+        if not matches:
+            continue
+        keeper = matches[0]
+        for dup in matches[1:]:
+            if canonical_cnpj and dup.cnpj and not keeper.cnpj:
+                keeper.cnpj = dup.cnpj
+            db.query(Compra).filter_by(fornecedor_id=dup.id).update({"fornecedor_id": keeper.id})
+            db.query(CreditoFornecedor).filter_by(fornecedor_id=dup.id).update({"fornecedor_id": keeper.id})
+            db.query(PrecoCaptura).filter_by(fornecedor_id=dup.id).update({"fornecedor_id": keeper.id})
+            db.query(ItemRequisicao).filter_by(loja_sugerida_id=dup.id).update({"loja_sugerida_id": keeper.id})
+            db.delete(dup)
+        db.flush()
+        keeper.nome = canonical_name
+        if canonical_cnpj and not keeper.cnpj:
+            keeper.cnpj = canonical_cnpj
+        db.flush()
+
+
 def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
     """
     Carga idempotente das NFs reais de 04. Rep_NFs (Leroy Out + Novembro/2026),
     incluindo devolução Telhanorte (Controle 005575) e splits entre
     Casa Pastoral (`proj-icenv-pastoral`) e Banheiro Feminino (`proj-icenv-masculino`).
     """
+    _consolidate_duplicate_fornecedores(db)
     rep_dir = _resolve_rep_nfs_dir()
     pastoral_id = "proj-icenv-pastoral"
     feminino_id = "proj-icenv-masculino"  # OBRA-02 atualizada para Banheiro Feminino (Opção 2)
@@ -82,7 +119,7 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
         db, "4A Comercial Elétrica", "Especializada Elétrica", "Cabos, aterramento, barramentos e eletrodutos"
     )
     forn_jer = _get_or_create_fornecedor(
-        db, "JER Depósito Mat. Const.", "Depósito Local", "Básicos, telhas, impermeabilizantes, tintas e hidráulica"
+        db, "JER Depósito", "Depósito Local", "Básicos, telhas, impermeabilizantes, tintas e hidráulica"
     )
 
     fallback_mat = db.query(Material).first()
@@ -1144,5 +1181,21 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
                 preco_unitario_real=Decimal("46.69"),
             )
         )
+
+    # ------------------------------------------------------------------
+    # Backfill idempotente: corrigir item único com unitário 0,00 quando Compra > 0
+    # (ex.: NFs Locabem 8 e 35 de R$ 500,00 cada)
+    # ------------------------------------------------------------------
+    for comp_chk in db.query(Compra).filter(Compra.valor_total > 0).all():
+        its_chk = db.query(ItemCompra).filter_by(compra_id=comp_chk.id).all()
+        if len(its_chk) == 1 and float(its_chk[0].preco_unitario_real or 0) == 0:
+            qtd_it = float(its_chk[0].qtd_comprada or 1) or 1.0
+            base_liq = max(
+                0.0,
+                float(comp_chk.valor_total or 0)
+                - float(comp_chk.valor_frete or 0)
+                + float(comp_chk.valor_desconto_geral or 0),
+            )
+            its_chk[0].preco_unitario_real = Decimal(str(round(base_liq / qtd_it, 2)))
 
     db.commit()

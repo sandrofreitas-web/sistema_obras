@@ -15,6 +15,9 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     allowedHosts: true,
+    hmr: {
+      clientPort: Number(process.env.FRONTEND_PORT || 3080),
+    },
     proxy: {
       '/api': {
         target: 'http://backend:8000',

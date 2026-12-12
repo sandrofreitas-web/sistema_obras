@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc, func
 from typing import List, Dict, Any, Optional
 from datetime import date, datetime
+import hashlib
 from pydantic import BaseModel, Field
 
 from app.core.database import get_db
@@ -13,7 +14,9 @@ from app.models.entities import (
     Ambiente,
     Cenario,
     EtapaObra,
+    DiarioObraRDO,
     ServicoMaoObra,
+    PagamentoMaoObra,
     ItemProjeto,
     Material,
     Categoria,
@@ -97,6 +100,7 @@ class ProjetoCreateIn(BaseModel):
     reserva_tecnica: Optional[float] = 0.0
     descricao: Optional[str] = None
     observacoes_tecnicas: Optional[str] = None
+    permissao_edicao_etapas: Optional[bool] = True
 
 
 class ProjetoUpdateIn(BaseModel):
@@ -120,6 +124,7 @@ class ProjetoUpdateIn(BaseModel):
     reserva_tecnica: Optional[float] = None
     descricao: Optional[str] = None
     observacoes_tecnicas: Optional[str] = None
+    permissao_edicao_etapas: Optional[bool] = None
 
 
 class ItemProjetoCreateIn(BaseModel):
@@ -140,9 +145,39 @@ class ItemProjetoUpdateIn(BaseModel):
     ambiente_id: Optional[str] = None
 
 
+def _serialize_etapa(e: EtapaObra) -> Dict[str, Any]:
+    return {
+        "id": e.id,
+        "ordem": e.semana_cronograma or 1,
+        "semana": e.semana_cronograma,
+        "nome": e.nome_etapa,
+        "data_inicio": str(e.data_inicio_prevista) if e.data_inicio_prevista else None,
+        "data_fim": str(e.data_fim_prevista) if e.data_fim_prevista else None,
+        "status": e.status,
+        "percentual": int(e.percentual_concluido or 0),
+        "responsavel": e.responsavel,
+        "orcamento_previsto": float(e.orcamento_previsto) if e.orcamento_previsto is not None else None,
+        "peso_percentual": float(e.peso_percentual) if e.peso_percentual is not None else None,
+        "observacoes": e.observacoes,
+    }
+
+
+def _calc_avg_etapas(etapas: List[EtapaObra]) -> float:
+    if not etapas:
+        return 0.0
+    total_peso = sum(float(e.peso_percentual or 0) for e in etapas)
+    if total_peso > 0:
+        weighted = sum(
+            (e.percentual_concluido or 0) * float(e.peso_percentual or 0)
+            for e in etapas
+        )
+        return round(weighted / total_peso, 1)
+    return round(sum(e.percentual_concluido or 0 for e in etapas) / len(etapas), 1)
+
+
 @router.get("/projetos")
 def list_projetos(db: Session = Depends(get_db)):
-    """Lista todos os projetos cadastrados com métricas consolidadas (WBS e Compras)."""
+    """Lista todos os projetos cadastrados com métricas consolidadas (WBS, Etapas e Compras)."""
     projetos = db.query(Projeto).order_by(Projeto.id).all()
     resultado = []
 
@@ -162,11 +197,14 @@ def list_projetos(db: Session = Depends(get_db)):
         if total_compras_count == 0:
             total_compras_count = db.query(Compra).filter_by(projeto_id=p.id).count()
 
-        # Média de conclusão das etapas
-        etapas = db.query(EtapaObra).filter_by(projeto_id=p.id).all()
-        avg_conclusao = 0
-        if etapas:
-            avg_conclusao = sum(e.percentual_concluido or 0 for e in etapas) / len(etapas)
+        # Média de conclusão das etapas (ponderada por peso quando informada)
+        etapas = (
+            db.query(EtapaObra)
+            .filter_by(projeto_id=p.id)
+            .order_by(EtapaObra.semana_cronograma)
+            .all()
+        )
+        avg_conclusao = _calc_avg_etapas(etapas)
 
         resultado.append({
             "id": p.id,
@@ -190,11 +228,13 @@ def list_projetos(db: Session = Depends(get_db)):
             "reserva_tecnica": float(p.reserva_tecnica or 0),
             "descricao": p.descricao,
             "observacoes_tecnicas": p.observacoes_tecnicas,
+            "permissao_edicao_etapas": True if p.permissao_edicao_etapas is None else bool(p.permissao_edicao_etapas),
             "total_ambientes": total_amb,
             "total_itens_wbs": total_itens,
             "total_compras_count": total_compras_count,
             "total_compras_valor": float(compras_totais or 0),
-            "percentual_concluido_medio": round(avg_conclusao, 1),
+            "percentual_concluido_medio": avg_conclusao,
+            "etapas": [_serialize_etapa(e) for e in etapas],
         })
 
     return resultado
@@ -258,6 +298,22 @@ def update_cliente(cliente_id: str, payload: ClienteUpdateIn, db: Session = Depe
     return {"status": "sucesso"}
 
 
+@router.delete("/clientes/{cliente_id}")
+def delete_cliente(cliente_id: str, db: Session = Depends(get_db)):
+    cli = db.query(Cliente).filter_by(id=cliente_id).first()
+    if not cli:
+        raise HTTPException(status_code=404, detail="Cliente não encontrado")
+    obras_count = db.query(Projeto).filter_by(cliente_id=cliente_id).count()
+    if obras_count > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Não é possível excluir o cliente pois existem {obras_count} sub-obra(s) vinculada(s).",
+        )
+    db.delete(cli)
+    db.commit()
+    return {"status": "sucesso"}
+
+
 @router.get("/projetos-macro")
 def list_projetos_macro(cliente_id: Optional[str] = None, db: Session = Depends(get_db)):
     query = db.query(ProjetoMacro)
@@ -299,6 +355,33 @@ def create_projeto_macro(payload: ProjetoMacroCreateIn, db: Session = Depends(ge
     return {"status": "sucesso", "projeto_macro_id": macro.id}
 
 
+@router.put("/projetos-macro/{macro_id}")
+def update_projeto_macro(macro_id: str, payload: ProjetoMacroUpdateIn, db: Session = Depends(get_db)):
+    macro = db.query(ProjetoMacro).filter_by(id=macro_id).first()
+    if not macro:
+        raise HTTPException(status_code=404, detail="Projeto macro não encontrado")
+    for field in ["cliente_id", "nome", "descricao", "status", "pasta_documentos", "data_inicio", "data_previsao_fim"]:
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(macro, field, val)
+    db.commit()
+    return {"status": "sucesso"}
+
+
+@router.delete("/projetos-macro/{macro_id}")
+def delete_projeto_macro(macro_id: str, db: Session = Depends(get_db)):
+    macro = db.query(ProjetoMacro).filter_by(id=macro_id).first()
+    if not macro:
+        raise HTTPException(status_code=404, detail="Projeto macro não encontrado")
+    # Desvincula obras filhas antes de remover o agrupador
+    obras = db.query(Projeto).filter_by(projeto_macro_id=macro_id).all()
+    for obra in obras:
+        obra.projeto_macro_id = None
+    db.delete(macro)
+    db.commit()
+    return {"status": "sucesso"}
+
+
 @router.get("/cockpit/distribuicao")
 def get_cockpit_distribuicao(db: Session = Depends(get_db)):
     """Retorna a árvore consolidada Cliente -> Projeto -> Obras para o Cockpit Executivo."""
@@ -310,7 +393,7 @@ def get_cockpit_distribuicao(db: Session = Depends(get_db)):
     for o in obras:
         compras_totais = get_projeto_compras_valor(db, o.id)
         etapas = db.query(EtapaObra).filter_by(projeto_id=o.id).all()
-        avg_conclusao = round(sum(e.percentual_concluido or 0 for e in etapas) / len(etapas), 1) if etapas else 0.0
+        avg_conclusao = _calc_avg_etapas(etapas)
         key = o.projeto_macro_id or "__sem_projeto__"
         obras_por_macro.setdefault(key, []).append({
             "id": o.id,
@@ -477,6 +560,7 @@ def get_projeto_detalhe(projeto_id: str, db: Session = Depends(get_db)):
         "reserva_tecnica": float(p.reserva_tecnica or 0),
         "descricao": p.descricao,
         "observacoes_tecnicas": p.observacoes_tecnicas,
+        "permissao_edicao_etapas": True if p.permissao_edicao_etapas is None else bool(p.permissao_edicao_etapas),
         "ambientes": [
             {
                 "id": a.id,
@@ -491,18 +575,7 @@ def get_projeto_detalhe(projeto_id: str, db: Session = Depends(get_db)):
             for a in ambientes
         ],
         "cenarios": cenarios_out,
-        "etapas": [
-            {
-                "id": e.id,
-                "semana": e.semana_cronograma,
-                "nome": e.nome_etapa,
-                "data_inicio": str(e.data_inicio_prevista) if e.data_inicio_prevista else None,
-                "data_fim": str(e.data_fim_prevista) if e.data_fim_prevista else None,
-                "status": e.status,
-                "percentual": e.percentual_concluido,
-            }
-            for e in etapas
-        ],
+        "etapas": [_serialize_etapa(e) for e in etapas],
         "mao_de_obra": [
             {
                 "id": m.id,
@@ -616,6 +689,7 @@ def create_projeto(payload: ProjetoCreateIn, db: Session = Depends(get_db)):
         reserva_tecnica=payload.reserva_tecnica or 0.0,
         descricao=payload.descricao,
         observacoes_tecnicas=payload.observacoes_tecnicas,
+        permissao_edicao_etapas=True if payload.permissao_edicao_etapas is None else bool(payload.permissao_edicao_etapas),
     )
     db.add(proj)
     db.flush()
@@ -640,16 +714,15 @@ def update_projeto(projeto_id: str, payload: ProjetoUpdateIn, db: Session = Depe
     if not proj:
         raise HTTPException(status_code=404, detail="Projeto não encontrado")
 
-    for field in [
-        "cliente_id", "projeto_macro_id", "codigo_obra", "nome", "status",
+    nullable_fields = {
+        "cliente_id", "projeto_macro_id", "codigo_obra",
         "tipo_obra", "endereco_obra", "responsavel_tecnico", "mestre_obra",
-        "regime_contratacao", "area_total_m2", "contingencia_percent",
-        "data_inicio", "data_previsao_fim", "orcamento_teto",
-        "orcamento_mao_obra", "orcamento_materiais", "reserva_tecnica",
+        "regime_contratacao", "data_inicio", "data_previsao_fim",
         "descricao", "observacoes_tecnicas",
-    ]:
-        val = getattr(payload, field)
-        if val is not None:
+    }
+    updates = payload.model_dump(exclude_unset=True)
+    for field, val in updates.items():
+        if field in nullable_fields or val is not None:
             setattr(proj, field, val)
 
     db.commit()
@@ -762,6 +835,215 @@ def delete_item_projeto(projeto_id: str, item_id: str, db: Session = Depends(get
     db.delete(item)
     db.commit()
     return {"status": "sucesso", "mensagem": "Item removido com sucesso"}
+
+
+class EtapaSyncIn(BaseModel):
+    id: str
+    nome: str
+    ordem: int = 1
+    data_inicio: Optional[date] = None
+    data_fim: Optional[date] = None
+    percentual_avanco: int = 0
+    status: str = "nao_iniciada"
+    responsavel: Optional[str] = None
+    orcamento_previsto: Optional[float] = None
+    peso_percentual: Optional[float] = None
+    observacoes: Optional[str] = None
+
+
+def _normalize_etapa_id(raw_id: str) -> str:
+    clean = (raw_id or "").strip()
+    if len(clean) <= 36 and clean:
+        return clean
+    return f"et-{hashlib.sha1(clean.encode('utf-8')).hexdigest()[:32]}"
+
+
+class EtapasBatchIn(BaseModel):
+    etapas: List[EtapaSyncIn] = []
+
+
+class ServicoSyncItemIn(BaseModel):
+    id: str
+    prestador_nome: str
+    escopo_etapa: str
+    valor_contratado: float = 0.0
+    status: str = "Em Andamento"
+
+
+class PagamentoServicoSyncIn(BaseModel):
+    id: str
+    servico_mo_id: str
+    prestador_nome: str
+    data_pagamento: date
+    valor_pago: float
+    forma_pagamento: str = "Pix"
+    status: str = "Pago"
+    observacoes: Optional[str] = None
+
+
+class ServicosProjetoSyncIn(BaseModel):
+    cliente_id: Optional[str] = None
+    servicos: List[ServicoSyncItemIn] = []
+    pagamentos: List[PagamentoServicoSyncIn] = []
+
+
+def _map_etapa_status_to_db(status_str: str) -> str:
+    s = (status_str or "").lower().strip()
+    if s == "concluida":
+        return "Concluída"
+    if s == "em_andamento":
+        return "Em Andamento"
+    if s == "pausada":
+        return "Pausada"
+    return "Não Iniciada"
+
+
+@router.put("/projetos/{projeto_id}/etapas")
+def sync_etapas_projeto(projeto_id: str, payload: EtapasBatchIn, db: Session = Depends(get_db)):
+    """Sincroniza a lista ordenada de etapas de uma sub-obra/fase."""
+    proj = db.query(Projeto).filter_by(id=projeto_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado")
+
+    normalized_etapas = [(_normalize_etapa_id(et.id), et) for et in payload.etapas]
+    incoming_ids = {norm_id for norm_id, _ in normalized_etapas}
+    existing = db.query(EtapaObra).filter_by(projeto_id=projeto_id).all()
+    existing_map = {e.id: e for e in existing}
+
+    for old in existing:
+        if old.id not in incoming_ids:
+            has_rdo = db.query(DiarioObraRDO).filter_by(etapa_obra_id=old.id).first() is not None
+            if not has_rdo:
+                db.delete(old)
+
+    for norm_id, et in normalized_etapas:
+        db_status = _map_etapa_status_to_db(et.status)
+        row = existing_map.get(norm_id)
+        if row:
+            row.nome_etapa = et.nome[:255]
+            row.semana_cronograma = et.ordem
+            row.data_inicio_prevista = et.data_inicio
+            row.data_fim_prevista = et.data_fim
+            row.percentual_concluido = max(0, min(100, int(et.percentual_avanco)))
+            row.status = db_status
+            row.responsavel = et.responsavel[:120] if et.responsavel else None
+            row.orcamento_previsto = et.orcamento_previsto
+            row.peso_percentual = et.peso_percentual
+            row.observacoes = et.observacoes
+        else:
+            db.add(
+                EtapaObra(
+                    id=norm_id,
+                    projeto_id=projeto_id,
+                    nome_etapa=et.nome[:255],
+                    semana_cronograma=et.ordem,
+                    data_inicio_prevista=et.data_inicio,
+                    data_fim_prevista=et.data_fim,
+                    percentual_concluido=max(0, min(100, int(et.percentual_avanco))),
+                    status=db_status,
+                    responsavel=et.responsavel[:120] if et.responsavel else None,
+                    orcamento_previsto=et.orcamento_previsto,
+                    peso_percentual=et.peso_percentual,
+                    observacoes=et.observacoes,
+                )
+            )
+
+    db.commit()
+    return {"status": "sucesso", "total_etapas": len(payload.etapas)}
+
+
+@router.put("/projetos/{projeto_id}/servicos-sync")
+def sync_servicos_projeto(projeto_id: str, payload: ServicosProjetoSyncIn, db: Session = Depends(get_db)):
+    """Sincroniza serviços/mão de obra e respectivos pagamentos da sub-obra sem exigir ALTER TABLE."""
+    proj = db.query(Projeto).filter_by(id=projeto_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado")
+
+    cliente_id = payload.cliente_id or proj.cliente_id
+    pago_por_servico: Dict[str, float] = {}
+    for pag in payload.pagamentos:
+        if (pag.status or "").lower().strip() == "pago":
+            pago_por_servico[pag.servico_mo_id] = round(
+                pago_por_servico.get(pag.servico_mo_id, 0.0) + float(pag.valor_pago or 0.0), 2
+            )
+
+    incoming_srv_ids = {s.id for s in payload.servicos}
+    existing_srvs = db.query(ServicoMaoObra).filter_by(projeto_id=projeto_id).all()
+    existing_srv_map = {s.id: s for s in existing_srvs}
+
+    incoming_pag_ids = {p.id for p in payload.pagamentos}
+    existing_pags = db.query(PagamentoMaoObra).filter_by(projeto_id=projeto_id).all()
+    existing_pag_map = {p.id: p for p in existing_pags}
+
+    for old_p in existing_pags:
+        if old_p.id not in incoming_pag_ids:
+            db.delete(old_p)
+    db.flush()
+
+    for old_s in existing_srvs:
+        if old_s.id not in incoming_srv_ids:
+            db.query(PagamentoMaoObra).filter_by(servico_mo_id=old_s.id).update({"servico_mo_id": None})
+            db.delete(old_s)
+    db.flush()
+
+    for s in payload.servicos:
+        pago_acum = pago_por_servico.get(s.id, 0.0)
+        row = existing_srv_map.get(s.id)
+        if row:
+            row.prestador_nome = s.prestador_nome[:120]
+            row.escopo_etapa = s.escopo_etapa[:200]
+            row.valor_contratado = s.valor_contratado
+            row.valor_pago_acumulado = pago_acum
+            row.status = s.status[:30]
+        else:
+            db.add(
+                ServicoMaoObra(
+                    id=s.id,
+                    projeto_id=projeto_id,
+                    prestador_nome=s.prestador_nome[:120],
+                    escopo_etapa=s.escopo_etapa[:200],
+                    valor_contratado=s.valor_contratado,
+                    valor_pago_acumulado=pago_acum,
+                    status=s.status[:30],
+                )
+            )
+    db.flush()
+
+    for p in payload.pagamentos:
+        srv_ref = p.servico_mo_id if p.servico_mo_id in incoming_srv_ids else None
+        row = existing_pag_map.get(p.id)
+        if row:
+            row.cliente_id = cliente_id
+            row.projeto_id = projeto_id
+            row.servico_mo_id = srv_ref
+            row.prestador_nome = p.prestador_nome[:120]
+            row.data_pagamento = p.data_pagamento
+            row.valor_pago = p.valor_pago
+            row.forma_pagamento = p.forma_pagamento[:30]
+            row.status = p.status[:20]
+            row.observacoes = p.observacoes
+        else:
+            db.add(
+                PagamentoMaoObra(
+                    id=p.id,
+                    cliente_id=cliente_id,
+                    projeto_id=projeto_id,
+                    servico_mo_id=srv_ref,
+                    prestador_nome=p.prestador_nome[:120],
+                    data_pagamento=p.data_pagamento,
+                    valor_pago=p.valor_pago,
+                    forma_pagamento=p.forma_pagamento[:30],
+                    status=p.status[:20],
+                    observacoes=p.observacoes,
+                )
+            )
+
+    db.commit()
+    return {
+        "status": "sucesso",
+        "total_servicos": len(payload.servicos),
+        "total_pagamentos": len(payload.pagamentos),
+    }
 
 
 @router.get("/resumo-obra-2026")

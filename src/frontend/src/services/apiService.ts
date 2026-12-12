@@ -1,11 +1,14 @@
 import {
   Cliente,
   CreditoFornecedor,
+  EtapaObra,
   NfAlocacaoFase,
+  PagamentoServico,
   PlantaProjeto,
   Projeto,
   ProjetoMacro,
   RequisicaoCampo,
+  ServicoObra,
 } from '../types';
 
 const API_BASE = '/api/v2';
@@ -390,6 +393,48 @@ export const apiService = {
     }
   },
 
+  async getMaoDeObraCliente(clienteId: string): Promise<{
+    cliente_id: string;
+    resumo: {
+      total_contratado: number;
+      total_pago: number;
+      total_programado: number;
+      saldo_restante: number;
+    };
+    contratos: Array<{
+      id: string;
+      projeto_id: string;
+      codigo_obra?: string | null;
+      projeto_nome?: string | null;
+      prestador_nome: string;
+      escopo_etapa: string;
+      valor_contratado: number;
+      valor_pago_acumulado: number;
+      status: string;
+    }>;
+    pagamentos: Array<{
+      id: string;
+      projeto_id?: string | null;
+      servico_mo_id?: string | null;
+      prestador_nome: string;
+      data_pagamento: string;
+      valor_pago: number;
+      forma_pagamento: string;
+      status: string;
+      observacoes?: string | null;
+    }>;
+  } | null> {
+    try {
+      const res = await fetch(
+        `${API_BASE}/financeiro/clientes/${encodeURIComponent(clienteId)}/mao-de-obra`
+      );
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
   async scanRepositorioNfsCliente(
     clienteId: string,
     pastaPath?: string
@@ -639,6 +684,18 @@ export const apiService = {
     }
   },
 
+  async deleteCliente(clienteId: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE}/clientes/${encodeURIComponent(clienteId)}`, {
+        method: 'DELETE',
+      });
+      return res.ok;
+    } catch (e) {
+      console.warn('Erro ao remover cliente via API:', e);
+      return false;
+    }
+  },
+
   async getProjetosMacro(clienteId?: string): Promise<ProjetoMacro[]> {
     try {
       const url = clienteId
@@ -691,6 +748,152 @@ export const apiService = {
     }
   },
 
+  async updateProjetoMacro(macroId: string, macro: Partial<ProjetoMacro>): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE}/projetos-macro/${encodeURIComponent(macroId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cliente_id: macro.clienteId,
+          nome: macro.nome,
+          descricao: macro.descricao ?? null,
+          status: macro.status ? mapMacroStatusToApi(macro.status) : undefined,
+          pasta_documentos: macro.pastaDocumentos ?? null,
+          data_inicio: macro.dataInicio || null,
+          data_previsao_fim: macro.dataPrevisao || null,
+        }),
+      });
+      return res.ok;
+    } catch (e) {
+      console.warn('Erro ao atualizar projeto macro via API:', e);
+      return false;
+    }
+  },
+
+  async deleteProjetoMacro(macroId: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE}/projetos-macro/${encodeURIComponent(macroId)}`, {
+        method: 'DELETE',
+      });
+      return res.ok;
+    } catch (e) {
+      console.warn('Erro ao excluir projeto macro via API:', e);
+      return false;
+    }
+  },
+
+  async syncEtapasProjeto(projetoId: string, etapas: EtapaObra[]): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE}/projetos/${encodeURIComponent(projetoId)}/etapas`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          etapas: etapas.map((et, idx) => ({
+            id: et.id,
+            nome: et.nome,
+            ordem: et.ordem || idx + 1,
+            data_inicio: et.dataInicioEstimada || null,
+            data_fim: et.dataFimEstimada || null,
+            percentual_avanco: Math.round(et.percentualAvanco || 0),
+            status: et.status || 'nao_iniciada',
+            responsavel: et.responsavel || null,
+            orcamento_previsto:
+              et.orcamentoPrevisto !== undefined && et.orcamentoPrevisto !== null
+                ? Number(et.orcamentoPrevisto)
+                : null,
+            peso_percentual:
+              et.pesoPercentual !== undefined && et.pesoPercentual !== null
+                ? Number(et.pesoPercentual)
+                : null,
+            observacoes: et.observacoes || null,
+          })),
+        }),
+      });
+      return res.ok;
+    } catch (e) {
+      console.warn('Erro ao sincronizar etapas via API:', e);
+      return false;
+    }
+  },
+
+  async syncServicosProjeto(
+    projetoId: string,
+    clienteId: string | undefined,
+    servicos: ServicoObra[],
+    pagamentos: PagamentoServico[]
+  ): Promise<boolean> {
+    const mapSrvStatus = (st: ServicoObra['status']): string => {
+      switch (st) {
+        case 'concluido':
+          return 'Concluído';
+        case 'em_execucao':
+        case 'medido':
+          return 'Em Andamento';
+        case 'pausado':
+          return 'Pausado';
+        case 'cancelado':
+          return 'Cancelado';
+        default:
+          return 'A Iniciar';
+      }
+    };
+    const mapPagForma = (f: PagamentoServico['formaPagamento']): string => {
+      switch (f) {
+        case 'pix':
+          return 'Pix';
+        case 'transferencia':
+          return 'Transferência';
+        case 'boleto':
+          return 'Boleto';
+        case 'cartao_credito':
+          return 'Cartão Crédito';
+        case 'cartao_debito':
+          return 'Cartão Débito';
+        default:
+          return 'Dinheiro';
+      }
+    };
+    const mapPagStatus = (st: PagamentoServico['status']): string => {
+      if (st === 'pago') return 'Pago';
+      if (st === 'programado') return 'Programado';
+      return 'Pendente';
+    };
+
+    try {
+      const res = await fetch(
+        `${API_BASE}/projetos/${encodeURIComponent(projetoId)}/servicos-sync`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cliente_id: clienteId || null,
+            servicos: servicos.map((s) => ({
+              id: s.id,
+              prestador_nome: s.prestadorNome,
+              escopo_etapa: s.titulo || s.escopoDetalhado,
+              valor_contratado: Number(s.valorContratado || 0),
+              status: mapSrvStatus(s.status),
+            })),
+            pagamentos: pagamentos.map((p) => ({
+              id: p.id,
+              servico_mo_id: p.servicoId,
+              prestador_nome: p.prestadorNome,
+              data_pagamento: p.dataPagamento,
+              valor_pago: Number(p.valor || 0),
+              forma_pagamento: mapPagForma(p.formaPagamento),
+              status: mapPagStatus(p.status),
+              observacoes: p.observacoes || p.descricaoParcela,
+            })),
+          }),
+        }
+      );
+      return res.ok;
+    } catch (e) {
+      console.warn('Erro ao sincronizar serviços via API:', e);
+      return false;
+    }
+  },
+
   async getCockpitDistribuicao(): Promise<CockpitDistribuicao | null> {
     try {
       const res = await fetch(`${API_BASE}/cockpit/distribuicao`);
@@ -705,16 +908,16 @@ export const apiService = {
   async updateProjeto(projetoId: string, data: Partial<Projeto>): Promise<boolean> {
     try {
       const payload: Record<string, any> = {
-        cliente_id: data.clienteId || undefined,
-        projeto_macro_id: data.projetoMacroId || undefined,
-        codigo_obra: data.codigoObra ?? undefined,
+        cliente_id: 'clienteId' in data ? (data.clienteId || null) : undefined,
+        projeto_macro_id: 'projetoMacroId' in data ? (data.projetoMacroId || null) : undefined,
+        codigo_obra: 'codigoObra' in data ? (data.codigoObra || null) : undefined,
         nome: data.nome,
         status: data.status ? mapStatusToApi(data.status) : undefined,
-        tipo_obra: data.tipoObra ?? undefined,
-        endereco_obra: data.enderecoObra ?? undefined,
-        responsavel_tecnico: data.responsavelTecnico ?? undefined,
-        mestre_obra: data.mestreObra ?? undefined,
-        regime_contratacao: data.regimeContratacao ?? undefined,
+        tipo_obra: 'tipoObra' in data ? (data.tipoObra || null) : undefined,
+        endereco_obra: 'enderecoObra' in data ? (data.enderecoObra || null) : undefined,
+        responsavel_tecnico: 'responsavelTecnico' in data ? (data.responsavelTecnico || null) : undefined,
+        mestre_obra: 'mestreObra' in data ? (data.mestreObra || null) : undefined,
+        regime_contratacao: 'regimeContratacao' in data ? (data.regimeContratacao || null) : undefined,
         area_total_m2: data.areaTotalM2 !== undefined ? Number(data.areaTotalM2) : undefined,
         contingencia_percent:
           data.contingenciaPercent !== undefined ? Number(data.contingenciaPercent) : undefined,
@@ -726,8 +929,10 @@ export const apiService = {
         orcamento_materiais:
           data.orcamentoMateriais !== undefined ? Number(data.orcamentoMateriais) : undefined,
         reserva_tecnica: data.reservaTecnica !== undefined ? Number(data.reservaTecnica) : undefined,
-        descricao: data.descricao ?? undefined,
-        observacoes_tecnicas: data.observacoesTecnicas ?? undefined,
+        descricao: 'descricao' in data ? (data.descricao || null) : undefined,
+        observacoes_tecnicas: 'observacoesTecnicas' in data ? (data.observacoesTecnicas || null) : undefined,
+        permissao_edicao_etapas:
+          'permissaoEdicaoEtapas' in data ? data.permissaoEdicaoEtapas !== false : undefined,
       };
       const res = await fetch(`${API_BASE}/projetos/${encodeURIComponent(projetoId)}`, {
         method: 'PUT',
@@ -765,6 +970,7 @@ export const apiService = {
         reserva_tecnica: Number(data.reservaTecnica || 0),
         descricao: data.descricao || undefined,
         observacoes_tecnicas: data.observacoesTecnicas || undefined,
+        permissao_edicao_etapas: data.permissaoEdicaoEtapas !== false,
       };
       const res = await fetch(`${API_BASE}/projetos`, {
         method: 'POST',

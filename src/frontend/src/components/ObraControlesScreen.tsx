@@ -12,6 +12,9 @@ import {
   Hammer,
   Calculator,
   TrendingUp,
+  Wrench,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { Cliente, Projeto, ProjetoMacro } from '../types';
 import { TabType } from './Navigation';
@@ -20,6 +23,7 @@ interface ObraControlesScreenProps {
   obra: Projeto | null;
   clientes: Cliente[];
   projetosMacro: ProjetoMacro[];
+  editModeEnabled?: boolean;
   onSaveObra: (updated: Projeto) => void;
   onNavigateTab: (tab: TabType) => void;
 }
@@ -28,6 +32,7 @@ export const ObraControlesScreen: React.FC<ObraControlesScreenProps> = ({
   obra,
   clientes,
   projetosMacro,
+  editModeEnabled = true,
   onSaveObra,
   onNavigateTab,
 }) => {
@@ -54,6 +59,7 @@ export const ObraControlesScreen: React.FC<ObraControlesScreenProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editModeEnabled) return;
     const clienteObj = clientes.find((c) => c.id === form.clienteId);
     onSaveObra({
       ...form,
@@ -116,6 +122,14 @@ export const ObraControlesScreen: React.FC<ObraControlesScreenProps> = ({
           >
             <Calculator className="w-3.5 h-3.5 text-amber-400" />
             Orçamentos
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('servicos')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800"
+          >
+            <Wrench className="w-3.5 h-3.5 text-sky-400" />
+            Serviços
           </button>
           <button
             type="button"
@@ -349,6 +363,43 @@ export const ObraControlesScreen: React.FC<ObraControlesScreenProps> = ({
               />
             </div>
           </div>
+
+          <div className="pt-2 border-t border-slate-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <span className="text-xs font-bold text-slate-200 block">
+                Governança de Etapas desta Sub-obra
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Define se é permitido incluir, editar, reordenar ou excluir etapas no Cronograma e na tela de Clientes.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={!editModeEnabled}
+              onClick={() =>
+                setForm({
+                  ...form,
+                  permissaoEdicaoEtapas: !(form.permissaoEdicaoEtapas !== false),
+                })
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                form.permissaoEdicaoEtapas !== false
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                  : 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+              } disabled:opacity-40`}
+            >
+              {form.permissaoEdicaoEtapas !== false ? (
+                <Unlock className="w-3.5 h-3.5" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {form.permissaoEdicaoEtapas !== false
+                  ? 'Edição de Etapas Liberada'
+                  : 'Baseline Travada'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Bloco 3: Controles Orçamentários da Obra */}
@@ -447,7 +498,8 @@ export const ObraControlesScreen: React.FC<ObraControlesScreenProps> = ({
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs transition-all active:scale-95"
+            disabled={!editModeEnabled}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs transition-all active:scale-95 disabled:opacity-40"
           >
             <Save className="w-4 h-4" />
             Salvar Controles da Obra

@@ -48,6 +48,12 @@ def ensure_schema_migrations():
         "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS qtd_devolvida NUMERIC(10, 2) DEFAULT 0.00",
         "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS valor_devolvido NUMERIC(12, 2) DEFAULT 0.00",
         "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS status_item_compra VARCHAR(30) DEFAULT 'ativo'",
+        # Edição e persistência completa das etapas físicas da obra
+        "ALTER TABLE projeto ADD COLUMN IF NOT EXISTS permissao_edicao_etapas BOOLEAN DEFAULT TRUE",
+        "ALTER TABLE etapa_obra ADD COLUMN IF NOT EXISTS responsavel VARCHAR(120)",
+        "ALTER TABLE etapa_obra ADD COLUMN IF NOT EXISTS orcamento_previsto NUMERIC(12, 2)",
+        "ALTER TABLE etapa_obra ADD COLUMN IF NOT EXISTS peso_percentual NUMERIC(5, 2)",
+        "ALTER TABLE etapa_obra ADD COLUMN IF NOT EXISTS observacoes TEXT",
     ]
     with engine.begin() as conn:
         for stmt in alter_statements:

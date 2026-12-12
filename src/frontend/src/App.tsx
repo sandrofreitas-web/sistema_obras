@@ -3,6 +3,7 @@ import { Material, Loja, Projeto, TaxonomiaClasse, ItemFilaOffline, CompraReal, 
 import { storageService } from './services/storageService';
 import { apiService, mapStatusFromApi } from './services/apiService';
 import { CondicaoPagamento } from './utils/paymentSchedule';
+import { mapApiEtapaToFrontend } from './utils/etapasUtils';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { Navigation, TabType } from './components/Navigation';
@@ -29,6 +30,7 @@ import { ClientsScreen } from './components/ClientsScreen';
 import { NfRepositoryScreen } from './components/NfRepositoryScreen';
 import { NfSplitModal, NfSplitTarget } from './components/NfSplitModal';
 import { DevolucaoCreditoModal, DevolucaoSubmitResult } from './components/DevolucaoCreditoModal';
+import { ServicesManagementScreen } from './components/ServicesManagementScreen';
 
 export default function App() {
   // Global State
@@ -62,6 +64,10 @@ export default function App() {
   const [isOfflineQueueModalOpen, setIsOfflineQueueModalOpen] = useState(false);
   const [isPrintBudgetModalOpen, setIsPrintBudgetModalOpen] = useState(false);
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
+  const [newProjectPreset, setNewProjectPreset] = useState<{
+    clienteId?: string;
+    projetoMacroId?: string;
+  }>({});
   const [splitModalTarget, setSplitModalTarget] = useState<NfSplitTarget | null>(null);
   const [devolucaoModalTarget, setDevolucaoModalTarget] = useState<{
     compra: CompraReal;
@@ -283,11 +289,25 @@ export default function App() {
 
         for (const ap of apiProjetos) {
           const existing = localProjects.find((p) => p.id === ap.id);
+          const apiEtapas = Array.isArray(ap.etapas)
+            ? ap.etapas.map((rawEt: any, idx: number) => mapApiEtapaToFrontend(rawEt, ap.id, idx))
+            : [];
           if (existing) {
+            const hydratedEtapas =
+              (!existing.etapas || existing.etapas.length === 0) && apiEtapas.length > 0
+                ? apiEtapas
+                : existing.etapas;
+            const resolvedPermissao =
+              existing.permissaoEdicaoEtapas !== undefined
+                ? existing.permissaoEdicaoEtapas
+                : ap.permissao_edicao_etapas !== undefined
+                ? Boolean(ap.permissao_edicao_etapas)
+                : true;
             storageService.saveProject({
               ...existing,
-              clienteId: ap.cliente_id ?? existing.clienteId,
-              projetoMacroId: ap.projeto_macro_id ?? existing.projetoMacroId,
+              clienteId: 'cliente_id' in ap ? (ap.cliente_id || undefined) : existing.clienteId,
+              projetoMacroId:
+                'projeto_macro_id' in ap ? (ap.projeto_macro_id || undefined) : existing.projetoMacroId,
               codigoObra: ap.codigo_obra ?? existing.codigoObra,
               nome: ap.nome || existing.nome,
               status: mapStatusFromApi(ap.status),
@@ -312,6 +332,8 @@ export default function App() {
                 ap.reserva_tecnica !== undefined ? Number(ap.reserva_tecnica) : existing.reservaTecnica,
               descricao: ap.descricao ?? existing.descricao,
               observacoesTecnicas: ap.observacoes_tecnicas ?? existing.observacoesTecnicas,
+              permissaoEdicaoEtapas: resolvedPermissao,
+              etapas: hydratedEtapas,
             });
           } else {
             const cenarioStdId = `cenario-${ap.id}-std`;
@@ -328,6 +350,10 @@ export default function App() {
               mestreObra: ap.mestre_obra ?? undefined,
               regimeContratacao: ap.regime_contratacao ?? undefined,
               observacoesTecnicas: ap.observacoes_tecnicas ?? undefined,
+              permissaoEdicaoEtapas:
+                ap.permissao_edicao_etapas !== undefined
+                  ? Boolean(ap.permissao_edicao_etapas)
+                  : true,
               orcamentoMaoObra: Number(ap.orcamento_mao_obra || 0),
               orcamentoMateriais: Number(ap.orcamento_materiais || 0),
               orcamentoTeto: Number(ap.orcamento_teto || 0),
@@ -340,7 +366,7 @@ export default function App() {
               cenarioAtivoId: cenarioStdId,
               cenarios: [{ id: cenarioStdId, projetoId: ap.id, nome: 'Cenário Executivo Padrão', itens: [] }],
               ambientes: [],
-              etapas: [],
+              etapas: apiEtapas,
               compras: [],
               criadoEm: new Date().toISOString(),
               atualizadoEm: new Date().toISOString(),
@@ -463,11 +489,30 @@ export default function App() {
     }
   };
 
+  const openNewProjectWithPreset = (clienteId?: string, projetoMacroId?: string) => {
+    setNewProjectPreset({
+      clienteId: clienteId || activeCliente?.id,
+      projetoMacroId,
+    });
+    setIsNewProjectModalOpen(true);
+  };
+
   const handleProjectUpdated = (updated: Projeto) => {
     storageService.saveProject(updated);
-    setActiveProject(updated);
+    setActiveProject((prev) => (!prev || prev.id === updated.id ? updated : prev));
+    if (activeProject?.id === updated.id && updated.clienteId && updated.clienteId !== activeClienteId) {
+      storageService.setActiveClienteId(updated.clienteId);
+      setActiveClienteId(updated.clienteId);
+    }
     setProjects(storageService.getProjects());
     void apiService.updateProjeto(updated.id, updated);
+    void apiService.syncEtapasProjeto(updated.id, updated.etapas || []);
+    void apiService.syncServicosProjeto(
+      updated.id,
+      updated.clienteId,
+      updated.servicos || [],
+      updated.pagamentosServicos || []
+    );
   };
 
   const handleSaveCliente = async (cliente: Cliente) => {
@@ -481,6 +526,17 @@ export default function App() {
     }
   };
 
+  const handleDeleteCliente = async (clienteId: string) => {
+    if (projects.some((p) => p.clienteId === clienteId)) return;
+    storageService.deleteCliente(clienteId);
+    const next = storageService.getClientes();
+    setClientes(next);
+    if (activeClienteId === clienteId && next[0]) {
+      handleSelectCliente(next[0].id);
+    }
+    await apiService.deleteCliente(clienteId);
+  };
+
   const handleCreateProjetoMacro = async (macro: Omit<ProjetoMacro, 'id' | 'criadoEm'>) => {
     const newMacro: ProjetoMacro = {
       ...macro,
@@ -490,6 +546,35 @@ export default function App() {
     storageService.saveProjetoMacro(newMacro);
     setProjetosMacro(storageService.getProjetosMacro());
     await apiService.createProjetoMacro(newMacro);
+  };
+
+  const handleSaveProjetoMacro = async (macro: ProjetoMacro, isNew: boolean) => {
+    storageService.saveProjetoMacro(macro);
+    setProjetosMacro(storageService.getProjetosMacro());
+    if (isNew) {
+      await apiService.createProjetoMacro(macro);
+    } else {
+      await apiService.updateProjetoMacro(macro.id, macro);
+    }
+  };
+
+  const handleDeleteProjetoMacro = async (macroId: string) => {
+    const updatedProjs = projects.map((p) =>
+      p.projetoMacroId === macroId ? { ...p, projetoMacroId: undefined } : p
+    );
+    updatedProjs.forEach((p) => {
+      if (projects.find((orig) => orig.id === p.id)?.projetoMacroId === macroId) {
+        storageService.saveProject(p);
+      }
+    });
+    storageService.deleteProjetoMacro(macroId);
+    setProjetosMacro(storageService.getProjetosMacro());
+    const refreshed = storageService.getProjects();
+    setProjects(refreshed);
+    if (activeProject?.projetoMacroId === macroId) {
+      setActiveProject(refreshed.find((p) => p.id === activeProject.id) || null);
+    }
+    await apiService.deleteProjetoMacro(macroId);
   };
 
   const handleSelectObraAndNavigate = (obraId: string, tab: TabType) => {
@@ -571,6 +656,54 @@ export default function App() {
     if (activeId) {
       setActiveProject(refreshed.find((p) => p.id === activeId) || refreshed[0] || null);
     }
+  };
+
+  const handleChangeNfItemFase = async (
+    compra: CompraReal,
+    itemCompraId: string,
+    newProjetoId: string
+  ) => {
+    const res = await apiService.splitCompraFases(compra.id, {
+      criterioSplit: 'por_item',
+      alocacoes: [],
+      itensAlocacoes: [{ item_compra_id: itemCompraId, projeto_id: newProjetoId }],
+    });
+    if (!res) return;
+
+    const allProjs = storageService.getProjects();
+    for (const p of allProjs) {
+      const hasCompra = (p.compras || []).some((c) => c.id === compra.id);
+      if (hasCompra) {
+        storageService.saveProject({
+          ...p,
+          compras: (p.compras || []).map((c) =>
+            c.id === compra.id
+              ? {
+                  ...c,
+                  itensFaturados: (c.itensFaturados || []).map((it) =>
+                    it.id === itemCompraId ? { ...it, projetoIdDestino: newProjetoId } : it
+                  ),
+                }
+              : c
+          ),
+        });
+      }
+    }
+
+    const mappedAlocs: NfAlocacaoFase[] = (res.alocacoes || []).map((a: any) => ({
+      id: a.id,
+      compraId: a.compra_id,
+      projetoId: a.projeto_id,
+      projetoNome: a.projeto_nome,
+      codigoObra: a.codigo_obra,
+      criterioSplit: a.criterio_split,
+      percentualAlocado: Number(a.percentual_alocado),
+      valorAlocado: Number(a.valor_alocado),
+    }));
+    const criterio: NfAlocacaoFase['criterioSplit'] =
+      mappedAlocs.length > 1 ? 'por_item' : 'unico';
+    handleSplitApplied(compra.id, criterio, mappedAlocs);
+    setRepoRefreshKey((k) => k + 1);
   };
 
   const handleGlobalCompraPaymentUpdated = (
@@ -778,10 +911,11 @@ export default function App() {
           activeCliente={activeCliente}
           activeProjetoMacro={activeProjetoMacro}
           clientes={clientes}
+          projetosMacro={projetosMacro}
           obrasDoCliente={obrasDoCliente}
           onSelectCliente={handleSelectCliente}
           onSelectProject={handleSelectProject}
-          onOpenNewProject={() => setIsNewProjectModalOpen(true)}
+          onOpenNewProject={openNewProjectWithPreset}
           isOnline={isOnline}
           offlineQueue={offlineQueue}
           onOpenOfflineQueue={() => setIsOfflineQueueModalOpen(true)}
@@ -797,10 +931,11 @@ export default function App() {
           activeCliente={activeCliente}
           activeProjetoMacro={activeProjetoMacro}
           clientes={clientes}
+          projetosMacro={projetosMacro}
           projects={obrasDoCliente}
           onSelectCliente={handleSelectCliente}
           onSelectProject={handleSelectProject}
-          onOpenNewProject={() => setIsNewProjectModalOpen(true)}
+          onOpenNewProject={() => openNewProjectWithPreset()}
           onNavigateTab={setCurrentTab}
           isOnline={isOnline}
           offlineQueue={offlineQueue}
@@ -813,7 +948,7 @@ export default function App() {
         {/* Área de Trabalho Central 100% Fluida */}
         <main className="flex-1 flex flex-col overflow-hidden relative">
           {!activeProject &&
-            ['dashboard', 'obra_controles', 'plantas', 'etapas', 'canteiro', 'orcamento', 'execucao'].includes(
+            ['dashboard', 'obra_controles', 'plantas', 'etapas', 'canteiro', 'orcamento', 'servicos', 'execucao'].includes(
               currentTab
             ) && (
               <div className="flex-1 flex items-center justify-center p-6">
@@ -827,7 +962,7 @@ export default function App() {
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                     <button
-                      onClick={() => setIsNewProjectModalOpen(true)}
+                      onClick={() => openNewProjectWithPreset()}
                       className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs"
                     >
                       + Nova Fase / Obra
@@ -851,8 +986,9 @@ export default function App() {
                 obras={projects}
                 activeObraId={activeProject?.id || null}
                 onSelectObraAndNavigate={handleSelectObraAndNavigate}
-                onOpenNewObra={() => setIsNewProjectModalOpen(true)}
+                onOpenNewObra={openNewProjectWithPreset}
                 onCreateProjetoMacro={handleCreateProjetoMacro}
+                onUpdateProjetoMacro={(m) => handleSaveProjetoMacro(m, false)}
                 onNavigateTab={setCurrentTab}
                 onOpenClienteRepoNfs={(cliId) => {
                   handleSelectCliente(cliId);
@@ -876,6 +1012,7 @@ export default function App() {
                 onOpenDevolucaoModal={(compra, itemId) =>
                   setDevolucaoModalTarget({ compra, itemId: itemId || null })
                 }
+                onChangeItemFase={handleChangeNfItemFase}
                 onCreditoApplied={() => {
                   projects.forEach((p) => void syncComprasFromBackend(p.id));
                   setRepoRefreshKey((k) => k + 1);
@@ -891,6 +1028,7 @@ export default function App() {
                 obra={activeProject}
                 clientes={clientes}
                 projetosMacro={projetosMacro}
+                editModeEnabled={editModeEnabled}
                 onSaveObra={handleProjectUpdated}
                 onNavigateTab={setCurrentTab}
               />
@@ -903,7 +1041,16 @@ export default function App() {
                 clientes={clientes}
                 projetosMacro={projetosMacro}
                 obras={projects}
+                activeClienteId={activeCliente?.id || null}
+                editModeEnabled={editModeEnabled}
+                onSelectCliente={handleSelectCliente}
                 onSaveCliente={handleSaveCliente}
+                onDeleteCliente={handleDeleteCliente}
+                onSaveProjetoMacro={handleSaveProjetoMacro}
+                onDeleteProjetoMacro={handleDeleteProjetoMacro}
+                onSaveObra={handleProjectUpdated}
+                onOpenNewObra={openNewProjectWithPreset}
+                onSelectObraAndNavigate={handleSelectObraAndNavigate}
               />
             </div>
           )}
@@ -912,6 +1059,7 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-3 sm:p-6 w-full">
               <MobileCanteiroScreen
                 project={activeProject}
+                editModeEnabled={editModeEnabled}
                 onProjectUpdated={handleProjectUpdated}
                 onNavigateTab={(tab) => setCurrentTab(tab)}
               />
@@ -922,7 +1070,8 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <ExecutiveDashboardScreen
                 project={activeProject}
-                obras={projects}
+                obras={obrasDoCliente}
+                editModeEnabled={editModeEnabled}
                 onOpenPrintBudget={() => setIsPrintBudgetModalOpen(true)}
                 onNavigateTab={(tab) => setCurrentTab(tab)}
                 onProjectUpdated={handleProjectUpdated}
@@ -930,6 +1079,7 @@ export default function App() {
                 onOpenDevolucaoModal={(compra, itemId) =>
                   setDevolucaoModalTarget({ compra, itemId: itemId || null })
                 }
+                onChangeItemFase={handleChangeNfItemFase}
               />
             </div>
           )}
@@ -958,6 +1108,19 @@ export default function App() {
             />
           )}
 
+          {currentTab === 'servicos' && activeProject && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
+              <ServicesManagementScreen
+                project={activeProject}
+                obrasDoCliente={obrasDoCliente}
+                lojas={lojas}
+                editModeEnabled={editModeEnabled}
+                onProjectUpdated={handleProjectUpdated}
+                onNavigateTab={setCurrentTab}
+              />
+            </div>
+          )}
+
           {currentTab === 'catalogo' && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <CatalogScreen
@@ -976,7 +1139,7 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 w-full">
               <ExecutionScreen
                 project={activeProject}
-                obras={projects}
+                obras={obrasDoCliente}
                 onOpenRegisterPurchase={() => setIsRegisterPurchaseModalOpen(true)}
                 onOpenIngestNF={() => setIsInvoiceIngestionModalOpen(true)}
                 onProjectUpdated={handleProjectUpdated}
@@ -984,6 +1147,7 @@ export default function App() {
                 onOpenDevolucaoModal={(compra, itemId) =>
                   setDevolucaoModalTarget({ compra, itemId: itemId || null })
                 }
+                onChangeItemFase={handleChangeNfItemFase}
               />
             </div>
           )}
@@ -993,6 +1157,8 @@ export default function App() {
               <PhysicalTrackingScreen
                 project={activeProject}
                 onProjectUpdated={handleProjectUpdated}
+                editModeEnabled={editModeEnabled}
+                onNavigateTab={setCurrentTab}
               />
             </div>
           )}
@@ -1143,6 +1309,10 @@ export default function App() {
       <NewProjectModal
         isOpen={isNewProjectModalOpen}
         onClose={() => setIsNewProjectModalOpen(false)}
+        clientes={clientes}
+        projetosMacro={projetosMacro}
+        initialClienteId={newProjectPreset.clienteId}
+        initialProjetoMacroId={newProjectPreset.projetoMacroId}
         onProjectCreated={(newProj) => {
           setProjects(storageService.getProjects());
           setActiveProject(newProj);

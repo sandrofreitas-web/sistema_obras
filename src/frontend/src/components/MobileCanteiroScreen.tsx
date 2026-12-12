@@ -23,20 +23,48 @@ import {
   RefreshCw,
   Check,
   Loader2,
+  Edit3,
+  Plus,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  Lock,
+  Unlock,
+  Upload,
+  X,
+  Minus,
 } from 'lucide-react';
 import { Projeto, EtapaObra, FotoDiario, ItemProjeto, RequisicaoCampo } from '../types';
-import { storageService } from '../services/storageService';
 import { apiService } from '../services/apiService';
 import { getCompraSignedValue } from '../utils/paymentSchedule';
+import {
+  STAGE_TEMPLATES,
+  StageTemplateKey,
+  buildEtapasFromTemplate,
+  calcAvancoFisicoObra,
+  compressImageFileToDataUrl,
+  createEtapaId,
+  deriveEtapaStatusFromProgress,
+  deriveProgressFromEtapaStatus,
+} from '../utils/etapasUtils';
 
 interface MobileCanteiroScreenProps {
   project: Projeto | null;
+  editModeEnabled?: boolean;
   onProjectUpdated: (project: Projeto) => void;
   onNavigateTab: (tab: any) => void;
 }
 
+const formatDateBR = (iso?: string) => {
+  if (!iso) return '—';
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) return `${match[3]}/${match[2]}/${match[1]}`;
+  return iso;
+};
+
 export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
   project,
+  editModeEnabled = true,
   onProjectUpdated,
   onNavigateTab,
 }) => {
@@ -51,6 +79,39 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
 
   // Estado de Lightbox para fotos do RDO
   const [selectedPhotoForLightbox, setSelectedPhotoForLightbox] = useState<FotoDiario | null>(null);
+
+  // Etapas ordenadas e seleção inteligente de frente no canteiro
+  const etapas = useMemo(
+    () => [...(project.etapas || [])].sort((a, b) => (a.ordem || 0) - (b.ordem || 0)),
+    [project.etapas]
+  );
+  const [selectedEtapaId, setSelectedEtapaId] = useState<string>('');
+  const [isStageEditorOpen, setIsStageEditorOpen] = useState(false);
+  const [isAddStageOpen, setIsAddStageOpen] = useState(false);
+  const [newEtapaNome, setNewEtapaNome] = useState('');
+  const [newEtapaInicio, setNewEtapaInicio] = useState('');
+  const [newEtapaFim, setNewEtapaFim] = useState('');
+
+  // Modal de Foto RDO no Canteiro
+  const [isPhotoModalOpen, setIsPhotoModalOpen] = useState(false);
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [photoCaption, setPhotoCaption] = useState('');
+  const [photoProcessing, setPhotoProcessing] = useState(false);
+
+  useEffect(() => {
+    if (etapas.length === 0) {
+      setSelectedEtapaId('');
+      return;
+    }
+    const stillExists = etapas.some((e) => e.id === selectedEtapaId);
+    if (!stillExists) {
+      const preferred =
+        etapas.find((e) => e.status === 'em_andamento') ||
+        etapas.find((e) => (e.percentualAvanco || 0) < 100) ||
+        etapas[0];
+      setSelectedEtapaId(preferred?.id || '');
+    }
+  }, [project.id, etapas, selectedEtapaId]);
 
   // Requisições recebidas do campo via WhatsApp / N8N
   const [requisicoes, setRequisicoes] = useState<RequisicaoCampo[]>([]);
@@ -106,13 +167,13 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
   };
 
   // Cálculo do progresso físico global
-  const etapas = project.etapas || [];
-  const percentualFisico = etapas.length > 0
-    ? Math.round(etapas.reduce((acc, e) => acc + (e.percentualAvanco || 0), 0) / etapas.length)
-    : 0;
+  const percentualFisico = useMemo(() => calcAvancoFisicoObra(etapas).percentual, [etapas]);
+  const allowStageEdit = project.permissaoEdicaoEtapas !== false;
+  const canEditStages = editModeEnabled && allowStageEdit;
 
-  // Etapa ativa da semana
-  const etapaAtiva = etapas.find((e) => e.status === 'em_andamento') || etapas[0] || null;
+  // Etapa selecionada pelo encarregado (permite alternar entre #1..#N)
+  const etapaAtiva = etapas.find((e) => e.id === selectedEtapaId) || etapas[0] || null;
+  const etapaAtivaIndex = etapaAtiva ? etapas.findIndex((e) => e.id === etapaAtiva.id) : -1;
 
   // Cálculos financeiros consolidados (isolados por obra)
   const totalOrcado = project.orcamentoTeto || (project.orcamentoMateriais || 0) + (project.orcamentoMaoObra || 0);
@@ -147,22 +208,132 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
     };
   }, [percentualFinanceiro, percentualFisico]);
 
+  const persistEtapasCanteiro = (nextEtapas: EtapaObra[]) => {
+    const normalized = nextEtapas.map((et, idx) => ({ ...et, ordem: idx + 1 }));
+    onProjectUpdated({
+      ...project,
+      etapas: normalized,
+      atualizadoEm: new Date().toISOString(),
+    });
+  };
+
   // Atualização rápida do avanço da etapa pelo encarregado
   const handleUpdateEtapaAvanco = (etapaId: string, percent: number) => {
+    if (!editModeEnabled) return;
+    const clamped = Math.min(100, Math.max(0, Math.round(percent || 0)));
     const updatedEtapas = etapas.map((e) => {
       if (e.id === etapaId) {
         return {
           ...e,
-          percentualAvanco: percent,
-          status: percent === 100 ? ('concluida' as const) : percent > 0 ? ('em_andamento' as const) : ('nao_iniciada' as const),
+          percentualAvanco: clamped,
+          status: deriveEtapaStatusFromProgress(
+            clamped,
+            e.status === 'pausada' && clamped < 100 ? 'pausada' : undefined
+          ),
         };
       }
       return e;
     });
+    persistEtapasCanteiro(updatedEtapas);
+  };
 
-    const updated = { ...project, etapas: updatedEtapas };
-    storageService.saveProject(updated);
-    onProjectUpdated(updated);
+  const handleUpdateEtapaPatch = (etapaId: string, patch: Partial<EtapaObra>) => {
+    const isStatusOnly = Object.keys(patch).every((k) => k === 'status' || k === 'percentualAvanco');
+    if (isStatusOnly && !editModeEnabled) return;
+    if (!isStatusOnly && !canEditStages) return;
+
+    const next = etapas.map((e) => {
+      if (e.id !== etapaId) return e;
+      const merged = { ...e, ...patch };
+      if (patch.status !== undefined && patch.percentualAvanco === undefined) {
+        merged.percentualAvanco = deriveProgressFromEtapaStatus(patch.status, e.percentualAvanco);
+      }
+      return merged;
+    });
+    persistEtapasCanteiro(next);
+  };
+
+  const handleMoveEtapaCanteiro = (idx: number, delta: -1 | 1) => {
+    if (!canEditStages) return;
+    const target = idx + delta;
+    if (target < 0 || target >= etapas.length) return;
+    const copy = [...etapas];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(target, 0, moved);
+    persistEtapasCanteiro(copy);
+  };
+
+  const handleDeleteEtapaCanteiro = (etapaId: string) => {
+    if (!canEditStages) return;
+    const remaining = etapas.filter((e) => e.id !== etapaId);
+    persistEtapasCanteiro(remaining);
+    setIsStageEditorOpen(false);
+    setSelectedEtapaId(remaining[0]?.id || '');
+  };
+
+  const handleAddEtapaCanteiro = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditStages || !newEtapaNome.trim()) return;
+    const nova: EtapaObra = {
+      id: createEtapaId(),
+      projetoId: project.id,
+      nome: newEtapaNome.trim(),
+      ordem: etapas.length + 1,
+      percentualAvanco: 0,
+      dataInicioEstimada: newEtapaInicio || undefined,
+      dataFimEstimada: newEtapaFim || undefined,
+      responsavel: project.mestreObra || undefined,
+      status: 'nao_iniciada',
+      fotosDiario: [],
+    };
+    persistEtapasCanteiro([...etapas, nova]);
+    setSelectedEtapaId(nova.id);
+    setNewEtapaNome('');
+    setNewEtapaInicio('');
+    setNewEtapaFim('');
+    setIsAddStageOpen(false);
+  };
+
+  const handleApplyTemplateCanteiro = (key: StageTemplateKey) => {
+    if (!canEditStages) return;
+    const added = buildEtapasFromTemplate(project.id, key, project.mestreObra, etapas.length);
+    if (added.length === 0) return;
+    persistEtapasCanteiro([...etapas, ...added]);
+    setSelectedEtapaId(added[0].id);
+  };
+
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhotoProcessing(true);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
+      setPhotoUrl(dataUrl);
+      if (!photoCaption) setPhotoCaption(file.name.replace(/\.[^/.]+$/, ''));
+    } finally {
+      setPhotoProcessing(false);
+    }
+  };
+
+  const handleAddPhotoCanteiro = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editModeEnabled || !etapaAtiva || !photoUrl.trim()) return;
+    const newPhoto: FotoDiario = {
+      id: `foto-${Date.now().toString(36)}`,
+      etapaId: etapaAtiva.id,
+      data: new Date().toISOString().split('T')[0],
+      fotoUrl: photoUrl.trim(),
+      legenda: photoCaption.trim() || `RDO · ${etapaAtiva.nome}`,
+    };
+    const next = etapas.map((et) =>
+      et.id === etapaAtiva.id
+        ? { ...et, fotosDiario: [...(et.fotosDiario || []), newPhoto] }
+        : et
+    );
+    persistEtapasCanteiro(next);
+    setPhotoUrl('');
+    setPhotoCaption('');
+    setIsPhotoModalOpen(false);
   };
 
   // Coleta de todas as fotos de diário das etapas
@@ -212,13 +383,17 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
         <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
           <div className="flex items-center gap-2">
             <div className="w-6 h-6 rounded-full bg-amber-400/20 text-amber-300 flex items-center justify-center font-bold text-[10px]">
-              W
+              {(project.mestreObra || 'E').charAt(0).toUpperCase()}
             </div>
-            <span className="text-slate-300 font-semibold">Encarregado: Wagner</span>
+            <span className="text-slate-300 font-semibold">
+              Encarregado: {project.mestreObra || 'Não definido'}
+            </span>
           </div>
           <div className="flex items-center gap-1.5 text-slate-400">
             <Calendar className="w-3.5 h-3.5 text-slate-500" />
-            <span className="text-[11px] font-mono">Entrega: 24/11/2026</span>
+            <span className="text-[11px] font-mono tabular-nums">
+              Entrega: {formatDateBR(project.dataPrevisao)}
+            </span>
           </div>
         </div>
       </div>
@@ -430,76 +605,436 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
         )}
       </div>
 
-      {/* 3. Frente Ativa da Semana com Ajuste Touch de Avanço */}
-      {etapaAtiva && (
-        <div className="bg-slate-900/95 border border-slate-800 rounded-2xl p-4 shadow-lg space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <HardHat className="w-4 h-4 text-amber-400" />
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Frente Ativa da Semana
-              </h2>
-            </div>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 font-bold">
-              Etapa {etapaAtiva.ordem} de {etapas.length}
-            </span>
+      {/* 3. Controle & Edição das Etapas Físicas no Canteiro */}
+      <div className="bg-slate-900/95 border border-slate-800 rounded-2xl p-4 shadow-lg space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <HardHat className="w-4 h-4 text-amber-400" />
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              Etapa Física em Campo
+            </h2>
           </div>
-
-          <div>
-            <h3 className="text-sm font-bold text-white leading-snug">
-              {etapaAtiva.nome}
-            </h3>
-            {etapaAtiva.observacoes && (
-              <p className="text-xs text-slate-400 mt-1 line-clamp-2">
-                {etapaAtiva.observacoes}
-              </p>
+          <div className="flex items-center gap-1.5">
+            {etapaAtiva && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 font-bold tabular-nums">
+                Etapa {etapaAtiva.ordem || etapaAtivaIndex + 1} de {etapas.length}
+              </span>
+            )}
+            {canEditStages && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAddStageOpen((v) => !v);
+                  setIsStageEditorOpen(false);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                  isAddStageOpen
+                    ? 'bg-amber-400 text-slate-950 border-amber-400'
+                    : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-slate-700'
+                }`}
+              >
+                <Plus className="w-3 h-3" />
+                <span>Nova</span>
+              </button>
+            )}
+            {!allowStageEdit && (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-mono"
+                title="Estrutura travada (Baseline)"
+              >
+                <Lock className="w-3 h-3" />
+                Travada
+              </span>
             )}
           </div>
-
-          {/* Seletor Rápido Touch de Avanço com 1 Toque */}
-          <div className="space-y-1.5 pt-1">
-            <div className="flex justify-between text-[11px] text-slate-400">
-              <span>Atualizar avanço da semana:</span>
-              <strong className="text-amber-400 font-mono">{etapaAtiva.percentualAvanco || 0}%</strong>
-            </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {[0, 25, 50, 75, 100].map((val) => {
-                const isSelected = (etapaAtiva.percentualAvanco || 0) === val;
-                return (
-                  <button
-                    key={val}
-                    onClick={() => handleUpdateEtapaAvanco(etapaAtiva.id, val)}
-                    className={`py-2 rounded-xl text-xs font-mono font-bold transition-all active:scale-90 ${
-                      isSelected
-                        ? 'bg-amber-400 text-slate-950 shadow-md font-black'
-                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                    }`}
-                  >
-                    {val}%
-                  </button>
-                );
-              })}
-            </div>
-          </div>
         </div>
-      )}
+
+        {/* Form + Nova Etapa no Canteiro */}
+        {isAddStageOpen && canEditStages && (
+          <form
+            onSubmit={handleAddEtapaCanteiro}
+            className="bg-slate-950/90 border border-amber-400/40 rounded-xl p-3 space-y-2"
+          >
+            <input
+              type="text"
+              required
+              value={newEtapaNome}
+              onChange={(e) => setNewEtapaNome(e.target.value)}
+              placeholder="Nome da nova etapa física..."
+              className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="date"
+                value={newEtapaInicio}
+                onChange={(e) => setNewEtapaInicio(e.target.value)}
+                className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-300 outline-none focus:border-amber-400"
+              />
+              <input
+                type="date"
+                value={newEtapaFim}
+                onChange={(e) => setNewEtapaFim(e.target.value)}
+                className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-300 outline-none focus:border-amber-400"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsAddStageOpen(false)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={!newEtapaNome.trim()}
+                className="px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-black text-[11px] disabled:opacity-40"
+              >
+                Adicionar Etapa
+              </button>
+            </div>
+          </form>
+        )}
+
+        {etapas.length === 0 ? (
+          <div className="bg-slate-950/70 border border-dashed border-slate-800 rounded-xl p-4 text-center space-y-2.5">
+            <p className="text-xs text-slate-400">
+              Esta sub-obra ainda não possui etapas físicas cadastradas.
+            </p>
+            {canEditStages && (
+              <div className="flex flex-wrap justify-center gap-1.5">
+                {(['reforma_sanitaria', 'obra_civil'] as StageTemplateKey[]).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => handleApplyTemplateCanteiro(key)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-amber-300"
+                  >
+                    + {STAGE_TEMPLATES[key].label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Pílulas touch + seletor para trocar qualquer etapa (#1..#N) */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {etapas.map((et, idx) => {
+                  const isSel = etapaAtiva?.id === et.id;
+                  const pct = et.percentualAvanco || 0;
+                  const done = pct >= 100 || et.status === 'concluida';
+                  return (
+                    <button
+                      key={et.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedEtapaId(et.id);
+                        setIsStageEditorOpen(false);
+                      }}
+                      className={`flex-shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-mono tabular-nums border transition-all ${
+                        isSel
+                          ? 'bg-amber-400 text-slate-950 border-amber-400 font-black'
+                          : done
+                          ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                          : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <span>#{et.ordem || idx + 1}</span>
+                      <span>{pct}%</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <select
+                value={etapaAtiva?.id || ''}
+                onChange={(e) => {
+                  setSelectedEtapaId(e.target.value);
+                  setIsStageEditorOpen(false);
+                }}
+                aria-label="Selecionar etapa física no canteiro"
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-400"
+              >
+                {etapas.map((et, idx) => (
+                  <option key={et.id} value={et.id}>
+                    #{et.ordem || idx + 1} · {et.nome} ({et.percentualAvanco || 0}%)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {etapaAtiva && (
+              <>
+                <div className="flex items-start justify-between gap-2 pt-1">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-white leading-snug">
+                      {etapaAtiva.nome}
+                    </h3>
+                    {(etapaAtiva.dataInicioEstimada || etapaAtiva.dataFimEstimada) && (
+                      <span className="text-[10px] font-mono text-slate-400 tabular-nums block mt-0.5">
+                        {formatDateBR(etapaAtiva.dataInicioEstimada)} → {formatDateBR(etapaAtiva.dataFimEstimada)}
+                      </span>
+                    )}
+                    {etapaAtiva.observacoes && (
+                      <p className="text-xs text-slate-400 mt-1 line-clamp-2">
+                        {etapaAtiva.observacoes}
+                      </p>
+                    )}
+                  </div>
+                  {canEditStages && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsStageEditorOpen((v) => !v);
+                        setIsAddStageOpen(false);
+                      }}
+                      className={`flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                        isStageEditorOpen
+                          ? 'bg-amber-400 text-slate-950 border-amber-400'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                      }`}
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      <span>Editar</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Gaveta Inline para Edição da Etapa Selecionada */}
+                {isStageEditorOpen && canEditStages && (
+                  <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                    <div>
+                      <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">
+                        Nome da Etapa
+                      </label>
+                      <input
+                        type="text"
+                        value={etapaAtiva.nome}
+                        onChange={(e) =>
+                          handleUpdateEtapaPatch(etapaAtiva.id, { nome: e.target.value })
+                        }
+                        className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">
+                          Início
+                        </label>
+                        <input
+                          type="date"
+                          value={etapaAtiva.dataInicioEstimada || ''}
+                          onChange={(e) =>
+                            handleUpdateEtapaPatch(etapaAtiva.id, {
+                              dataInicioEstimada: e.target.value || undefined,
+                            })
+                          }
+                          className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-200 outline-none focus:border-amber-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">
+                          Término
+                        </label>
+                        <input
+                          type="date"
+                          value={etapaAtiva.dataFimEstimada || ''}
+                          onChange={(e) =>
+                            handleUpdateEtapaPatch(etapaAtiva.id, {
+                              dataFimEstimada: e.target.value || undefined,
+                            })
+                          }
+                          className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-200 outline-none focus:border-amber-400"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-mono uppercase text-slate-400 block mb-1">
+                        Responsável &amp; Observações
+                      </label>
+                      <input
+                        type="text"
+                        value={etapaAtiva.responsavel || ''}
+                        placeholder="Responsável da frente"
+                        onChange={(e) =>
+                          handleUpdateEtapaPatch(etapaAtiva.id, {
+                            responsavel: e.target.value || undefined,
+                          })
+                        }
+                        className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400 mb-2"
+                      />
+                      <textarea
+                        rows={2}
+                        value={etapaAtiva.observacoes || ''}
+                        placeholder="Notas de campo..."
+                        onChange={(e) =>
+                          handleUpdateEtapaPatch(etapaAtiva.id, {
+                            observacoes: e.target.value || undefined,
+                          })
+                        }
+                        className="w-full bg-[#060911] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between pt-1">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={etapaAtivaIndex <= 0}
+                          onClick={() => handleMoveEtapaCanteiro(etapaAtivaIndex, -1)}
+                          className="p-1.5 rounded-lg bg-slate-900 text-slate-300 border border-slate-800 disabled:opacity-35"
+                          title="Mover para cima"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={etapaAtivaIndex >= etapas.length - 1}
+                          onClick={() => handleMoveEtapaCanteiro(etapaAtivaIndex, 1)}
+                          className="p-1.5 rounded-lg bg-slate-900 text-slate-300 border border-slate-800 disabled:opacity-35"
+                          title="Mover para baixo"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteEtapaCanteiro(etapaAtiva.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[11px] font-semibold"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Excluir Etapa</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Botões Rápidos de Status */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'em_andamento', label: 'Em Andamento' },
+                      { id: 'pausada', label: 'Pausada' },
+                      { id: 'concluida', label: 'Concluída' },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      disabled={!editModeEnabled}
+                      onClick={() => handleUpdateEtapaPatch(etapaAtiva.id, { status: st.id })}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border transition-colors ${
+                        etapaAtiva.status === st.id
+                          ? st.id === 'concluida'
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : st.id === 'pausada'
+                            ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                            : 'bg-amber-400/20 text-amber-300 border-amber-400/40'
+                          : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                      } disabled:opacity-40`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Seletor Rápido Touch de Avanço com Ajuste Fino -5 / +5 */}
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Atualizar avanço físico:</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!editModeEnabled}
+                        onClick={() =>
+                          handleUpdateEtapaAvanco(
+                            etapaAtiva.id,
+                            (etapaAtiva.percentualAvanco || 0) - 5
+                          )
+                        }
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[11px] disabled:opacity-40 inline-flex items-center gap-0.5"
+                      >
+                        <Minus className="w-3 h-3" />5%
+                      </button>
+                      <strong className="text-amber-400 font-mono tabular-nums min-w-[36px] text-center">
+                        {etapaAtiva.percentualAvanco || 0}%
+                      </strong>
+                      <button
+                        type="button"
+                        disabled={!editModeEnabled}
+                        onClick={() =>
+                          handleUpdateEtapaAvanco(
+                            etapaAtiva.id,
+                            (etapaAtiva.percentualAvanco || 0) + 5
+                          )
+                        }
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[11px] disabled:opacity-40 inline-flex items-center gap-0.5"
+                      >
+                        <Plus className="w-3 h-3" />5%
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {[0, 25, 50, 75, 100].map((val) => {
+                      const isSelected = (etapaAtiva.percentualAvanco || 0) === val;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          disabled={!editModeEnabled}
+                          onClick={() => handleUpdateEtapaAvanco(etapaAtiva.id, val)}
+                          className={`py-2 rounded-xl text-xs font-mono font-bold tabular-nums transition-all active:scale-90 ${
+                            isSelected
+                              ? 'bg-amber-400 text-slate-950 shadow-md font-black'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          } disabled:opacity-40`}
+                        >
+                          {val}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
 
       {/* 4. Diário de Obra (RDO Fotográfico do Canteiro) */}
       <div className="bg-slate-900/95 border border-slate-800 rounded-2xl p-4 shadow-lg space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ImageIcon className="w-4 h-4 text-sky-400" />
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
               Diário de Obra (RDO)
             </h2>
           </div>
-          <button
-            onClick={() => onNavigateTab('etapas')}
-            className="text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-0.5"
-          >
-            <span>Ver Todas</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {editModeEnabled && etapaAtiva && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPhotoUrl('');
+                  setPhotoCaption('');
+                  setIsPhotoModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/30 text-[11px] font-bold text-amber-300"
+              >
+                <Camera className="w-3 h-3" />
+                <span>+ Foto RDO</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigateTab('etapas')}
+              className="text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-0.5"
+            >
+              <span>Ver Todas</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {fotosRdo.length === 0 ? (
@@ -668,6 +1203,70 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
               alt={selectedPhotoForLightbox.legenda}
               className="w-full max-h-[65vh] object-contain rounded-xl bg-black"
             />
+          </div>
+        </div>
+      )}
+
+      {/* Modal Foto RDO no Canteiro */}
+      {isPhotoModalOpen && etapaAtiva && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0b0f19] border border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Camera className="w-4 h-4 text-amber-400" />
+                Registrar Foto · #{etapaAtiva.ordem}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsPhotoModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleAddPhotoCanteiro} className="space-y-3 text-xs">
+              <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#060911] border border-dashed border-slate-700 hover:border-amber-400/60 text-slate-300 cursor-pointer">
+                <Upload className="w-4 h-4 text-amber-400" />
+                <span>{photoProcessing ? 'Processando...' : 'Câmera ou Arquivo Local'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePhotoFileChange}
+                  className="hidden"
+                />
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="Ou URL / Data URI da foto..."
+                value={photoUrl}
+                onChange={(e) => setPhotoUrl(e.target.value)}
+                className="w-full bg-[#060911] border border-slate-800 rounded-lg p-2 text-slate-200 text-xs font-mono outline-none focus:border-amber-400"
+              />
+              <input
+                type="text"
+                placeholder="Legenda técnica (ex: Impermeabilização testada)"
+                value={photoCaption}
+                onChange={(e) => setPhotoCaption(e.target.value)}
+                className="w-full bg-[#060911] border border-slate-800 rounded-lg p-2 text-slate-200 text-xs outline-none focus:border-amber-400"
+              />
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsPhotoModalOpen(false)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!photoUrl.trim() || photoProcessing}
+                  className="px-3.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold text-xs disabled:opacity-40"
+                >
+                  Salvar Foto
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

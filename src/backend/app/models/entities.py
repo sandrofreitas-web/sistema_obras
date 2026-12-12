@@ -163,6 +163,7 @@ class Projeto(Base):
     reserva_tecnica = Column(Numeric(14, 2), default=0.00)
     descricao = Column(Text, nullable=True)
     observacoes_tecnicas = Column(Text, nullable=True)
+    permissao_edicao_etapas = Column(Boolean, default=True)
     criado_em = Column(DateTime, default=datetime.utcnow)
 
     cliente_rel = relationship("Cliente", back_populates="obras")
@@ -277,6 +278,22 @@ class ServicoMaoObra(Base):
     status = Column(String(30), default="A Iniciar")
 
     projeto = relationship("Projeto", back_populates="servicos_mao_obra")
+
+
+class PagamentoMaoObra(Base):
+    __tablename__ = "pagamento_mao_obra"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    cliente_id = Column(String(36), ForeignKey("cliente.id"), nullable=True)
+    projeto_id = Column(String(36), ForeignKey("projeto.id"), nullable=True)
+    servico_mo_id = Column(String(36), ForeignKey("servico_mao_obra.id"), nullable=True)
+    prestador_nome = Column(String(120), nullable=False)
+    data_pagamento = Column(Date, nullable=False)
+    valor_pago = Column(Numeric(12, 2), nullable=False)
+    forma_pagamento = Column(String(30), default="Pix")
+    status = Column(String(20), default="Pago")  # 'Pago' | 'Programado' | 'Pendente'
+    observacoes = Column(Text, nullable=True)
+    criado_em = Column(DateTime, default=datetime.utcnow)
 
 
 class Compra(Base):
@@ -428,6 +445,10 @@ class EtapaObra(Base):
     data_fim_prevista = Column(Date, nullable=True)
     percentual_concluido = Column(Integer, default=0)
     status = Column(String(30), default="Não Iniciada")
+    responsavel = Column(String(120), nullable=True)
+    orcamento_previsto = Column(Numeric(12, 2), nullable=True)
+    peso_percentual = Column(Numeric(5, 2), nullable=True)
+    observacoes = Column(Text, nullable=True)
 
     projeto = relationship("Projeto", back_populates="etapas")
     diarios = relationship("DiarioObraRDO", back_populates="etapa_obra")

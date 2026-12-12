@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   Users,
   FileStack,
+  Wrench,
 } from 'lucide-react';
 import { Cliente, Projeto } from '../types';
 
@@ -26,6 +27,7 @@ export type TabType =
   | 'etapas'
   | 'canteiro'
   | 'orcamento'
+  | 'servicos'
   | 'execucao'
   | 'clientes'
   | 'catalogo'
@@ -53,20 +55,21 @@ export const Navigation: React.FC<NavigationProps> = ({
   onSelectCliente,
   onSelectProject,
 }) => {
-  const tabs = [
-    { id: 'cockpit' as TabType, label: 'Cockpit', icon: LayoutDashboard },
-    { id: 'repositorio_nfs' as TabType, label: 'NFs Cliente', icon: FileStack },
-    { id: 'dashboard' as TabType, label: 'Obra', icon: Briefcase },
-    { id: 'obra_controles' as TabType, label: 'Controles', icon: SlidersHorizontal },
-    { id: 'plantas' as TabType, label: 'Engenharia', icon: FileText },
-    { id: 'etapas' as TabType, label: 'Planej.', icon: Hammer },
-    { id: 'canteiro' as TabType, label: 'Canteiro', icon: HardHat },
-    { id: 'orcamento' as TabType, label: 'Orçamento', icon: Calculator },
-    { id: 'execucao' as TabType, label: 'Compras Fase', icon: TrendingUp },
-    { id: 'clientes' as TabType, label: 'Clientes', icon: Users },
-    { id: 'catalogo' as TabType, label: 'Catálogo', icon: Layers },
-    { id: 'fornecedores' as TabType, label: 'Lojas', icon: Store },
-    { id: 'taxonomia' as TabType, label: 'SINAPI', icon: ListTree },
+  const tabs: Array<{ id: TabType; label: string; icon: React.ComponentType<{ className?: string }>; group: 'cliente' | 'subobra' | 'sistema' }> = [
+    { id: 'cockpit', label: 'Cockpit', icon: LayoutDashboard, group: 'cliente' },
+    { id: 'clientes', label: 'Clientes', icon: Users, group: 'cliente' },
+    { id: 'repositorio_nfs', label: 'NFs Cliente', icon: FileStack, group: 'cliente' },
+    { id: 'dashboard', label: 'Obra', icon: Briefcase, group: 'subobra' },
+    { id: 'orcamento', label: 'Orçamento', icon: Calculator, group: 'subobra' },
+    { id: 'servicos', label: 'Serviços', icon: Wrench, group: 'subobra' },
+    { id: 'execucao', label: 'Compras Fase', icon: TrendingUp, group: 'subobra' },
+    { id: 'etapas', label: 'Planej.', icon: Hammer, group: 'subobra' },
+    { id: 'canteiro', label: 'Canteiro', icon: HardHat, group: 'subobra' },
+    { id: 'plantas', label: 'Engenharia', icon: FileText, group: 'subobra' },
+    { id: 'obra_controles', label: 'Controles', icon: SlidersHorizontal, group: 'subobra' },
+    { id: 'catalogo', label: 'Catálogo', icon: Layers, group: 'sistema' },
+    { id: 'fornecedores', label: 'Lojas', icon: Store, group: 'sistema' },
+    { id: 'taxonomia', label: 'SINAPI', icon: ListTree, group: 'sistema' },
   ];
 
   return (
@@ -101,22 +104,29 @@ export const Navigation: React.FC<NavigationProps> = ({
         </div>
       )}
       <div className="flex overflow-x-auto no-scrollbar py-1.5 px-2 justify-between gap-1">
-        {tabs.map((tab) => {
+        {tabs.map((tab, index) => {
           const Icon = tab.icon;
           const isActive = currentTab === tab.id;
+          const prevGroup = index > 0 ? tabs[index - 1].group : tab.group;
+          const showDivider = index > 0 && prevGroup !== tab.group;
           return (
-            <button
-              key={tab.id}
-              onClick={() => onSelectTab(tab.id)}
-              className={`flex flex-col items-center justify-center min-w-[62px] py-1.5 px-2 rounded-lg transition-all active:scale-95 ${
-                isActive
-                  ? 'bg-amber-400 text-slate-950 font-black'
-                  : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
-              }`}
-            >
-              <Icon className={`w-4 h-4 ${isActive ? 'text-slate-950' : 'text-slate-400'}`} />
-              <span className="text-[10px] mt-0.5 leading-tight">{tab.label}</span>
-            </button>
+            <React.Fragment key={tab.id}>
+              {showDivider && (
+                <div className="w-[1px] h-6 bg-slate-800 self-center mx-0.5 flex-shrink-0" />
+              )}
+              <button
+                type="button"
+                onClick={() => onSelectTab(tab.id)}
+                className={`flex flex-col items-center justify-center min-w-[62px] py-1.5 px-2 rounded-lg transition-all active:scale-95 ${
+                  isActive
+                    ? 'bg-amber-400 text-slate-950 font-black'
+                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
+                }`}
+              >
+                <Icon className={`w-4 h-4 ${isActive ? 'text-slate-950' : 'text-slate-400'}`} />
+                <span className="text-[10px] mt-0.5 leading-tight whitespace-nowrap">{tab.label}</span>
+              </button>
+            </React.Fragment>
           );
         })}
       </div>

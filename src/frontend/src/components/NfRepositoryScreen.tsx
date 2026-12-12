@@ -1,13 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  FileStack,
   Split,
   FolderSearch,
   Sparkles,
   CheckCircle2,
   AlertTriangle,
-  Building2,
-  Receipt,
   CreditCard,
   Copy,
   RefreshCw,
@@ -15,6 +12,9 @@ import {
   ChevronDown,
   ChevronRight,
   Package,
+  Search,
+  Store,
+  X,
 } from 'lucide-react';
 import { Cliente, CompraReal, NfAlocacaoFase, Projeto } from '../types';
 import { NfItensExpandPanel } from './NfItensExpandPanel';
@@ -49,6 +49,7 @@ interface NfRepositoryScreenProps {
     alocacoes: NfAlocacaoFase[]
   ) => void;
   onOpenDevolucaoModal?: (compra: CompraReal, itemCompraId?: string) => void;
+  onChangeItemFase?: (compra: CompraReal, itemCompraId: string, projetoId: string) => Promise<void> | void;
   onCreditoApplied?: () => void;
   refreshSignal?: number;
 }
@@ -60,12 +61,12 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
   clientes,
   obras,
   activeClienteId,
-  onSelectCliente,
   onOpenIngestNF,
   onSelectObraAndNavigate,
   onCompraPaymentUpdated,
   onSplitApplied,
   onOpenDevolucaoModal,
+  onChangeItemFase,
   onCreditoApplied,
   refreshSignal = 0,
 }) => {
@@ -80,6 +81,14 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
   const [applyTargetMap, setApplyTargetMap] = useState<Record<string, string>>({});
   const [applyingCreditoId, setApplyingCreditoId] = useState<string | null>(null);
   const [expandedCompraIds, setExpandedCompraIds] = useState<Record<string, boolean>>({});
+  const [showCreditosPanel, setShowCreditosPanel] = useState(false);
+  const [showUsedCreditos, setShowUsedCreditos] = useState(false);
+
+  // Filtros da tabela de NFs
+  const [fornecedorFilter, setFornecedorFilter] = useState<string>('todos');
+  const [faseFilter, setFaseFilter] = useState<string>('todas');
+  const [searchTerm, setSearchTerm] = useState<string>('');
+
   const toggleExpandCompra = (id: string) =>
     setExpandedCompraIds((prev) => ({ ...prev, [id]: !prev[id] }));
 
@@ -105,6 +114,9 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
   useEffect(() => {
     void loadRepository(selectedClienteId);
     setScanResult(null);
+    setFornecedorFilter('todos');
+    setFaseFilter('todas');
+    setSearchTerm('');
   }, [selectedClienteId, refreshSignal]);
 
   const handleAplicarCredito = async (creditoId: string) => {
@@ -218,6 +230,60 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
     }));
   }, [repoData, obrasCliente]);
 
+  // Lista única de fornecedores com contagem de NFs para o filtro
+  const fornecedoresOptions = useMemo(() => {
+    const map = new Map<string, number>();
+    notasUnicas.forEach((nf) => {
+      const nome = (nf.fornecedor_nome || 'Não identificado').trim();
+      map.set(nome, (map.get(nome) || 0) + 1);
+    });
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0], 'pt-BR'));
+  }, [notasUnicas]);
+
+  // Notas filtradas por fornecedor, fase e busca textual
+  const notasFiltradas = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return notasUnicas.filter((nf) => {
+      if (
+        fornecedorFilter !== 'todos' &&
+        (nf.fornecedor_nome || 'Não identificado').trim() !== fornecedorFilter
+      ) {
+        return false;
+      }
+      if (faseFilter !== 'todas') {
+        const hasPhase = (nf.alocacoes || []).some((a: any) => a.projeto_id === faseFilter);
+        if (!hasPhase) return false;
+      }
+      if (q) {
+        const hay = `${nf.fornecedor_nome || ''} ${nf.numero_nf || ''} ${nf.data_compra || ''} ${
+          nf.observacoes || ''
+        } ${(nf.itens || []).map((i: any) => i.descricao || '').join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [notasUnicas, fornecedorFilter, faseFilter, searchTerm]);
+
+  const totalFiltradoLiquido = useMemo(
+    () =>
+      notasFiltradas.reduce((acc, nf) => {
+        const v = Number(nf.valor_total_nf || 0);
+        return acc + (nf.tipo_documento === 'devolucao_credito' ? -Math.abs(v) : v);
+      }, 0),
+    [notasFiltradas]
+  );
+
+  const hasActiveFilter =
+    fornecedorFilter !== 'todos' || faseFilter !== 'todas' || searchTerm.trim() !== '';
+
+  const creditosAll = repoData?.creditos || [];
+  const creditosAbertos = useMemo(
+    () => creditosAll.filter((c) => Number(c.saldo_disponivel || 0) > 0),
+    [creditosAll]
+  );
+  const creditosVisiveis = showUsedCreditos ? creditosAll : creditosAbertos;
+  const creditosDisponiveisTotal = Number(repoData?.creditos_disponiveis_total || 0);
+
   const handleScanFolder = async () => {
     if (!selectedClienteId) return;
     setScanning(true);
@@ -232,283 +298,302 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
   const selectedClienteObj = clientes.find((c) => c.id === selectedClienteId) || null;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16">
-      {/* Cabeçalho do Repositório */}
-      <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <span className="text-[10px] font-mono uppercase tracking-widest text-amber-400 font-bold">
-            Repositório Único por Cliente · Rateio Multi-Fases
-          </span>
-          <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight mt-1 flex items-center gap-2">
-            <FileStack className="w-6 h-6 text-amber-400" />
-            <span>
-              Repositório de NFs{selectedClienteObj ? ` · ${selectedClienteObj.nome}` : ''}
-            </span>
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Gerencie todas as NFs, créditos e rateios entre fases do cliente selecionado sem duplicar documentos ou parcelas.
-          </p>
+    <div className="space-y-4 max-w-7xl mx-auto pb-16">
+      {/* Cabeçalho Plano (sem card) */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-3 border-b border-white/[0.06]">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500">
+            <span>{selectedClienteObj?.nome || 'Cliente'}</span>
+            <span>·</span>
+            <span className="tabular-nums">{resumo.total_nfs} NFs</span>
+            {resumo.nfs_rateadas > 0 && (
+              <>
+                <span>·</span>
+                <span className="tabular-nums">{resumo.nfs_rateadas} rateadas</span>
+              </>
+            )}
+            {resumo.nfs_pendentes_alocacao > 0 && (
+              <>
+                <span>·</span>
+                <span className="text-rose-400 tabular-nums">
+                  {resumo.nfs_pendentes_alocacao} pendentes
+                </span>
+              </>
+            )}
+          </div>
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mt-1">
+            <h1 className="text-xl font-bold text-white tracking-tight">Notas Fiscais</h1>
+            <div className="flex items-baseline gap-2 font-mono tabular-nums">
+              <span className="text-lg font-semibold text-amber-400">
+                R$ {formatBRL(resumo.valor_liquido)}
+              </span>
+              <span className="text-[11px] text-slate-500">
+                líquido
+                {resumo.valor_devolucoes > 0
+                  ? ` (devoluções: R$ ${formatBRL(resumo.valor_devolucoes)})`
+                  : ''}
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2 bg-[#060911] border border-slate-800 rounded-xl px-3 py-1.5">
-            <Building2 className="w-4 h-4 text-amber-400" />
-            <select
-              value={selectedClienteId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setSelectedClienteId(nextId);
-                onSelectCliente?.(nextId);
-              }}
-              className="bg-transparent text-xs font-bold text-white outline-none"
-            >
-              {clientes.map((c) => (
-                <option key={c.id} value={c.id} className="bg-slate-900">
-                  {c.nome}
-                </option>
-              ))}
-            </select>
-          </div>
-
+        <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
           <button
-            onClick={handleScanFolder}
-            disabled={scanning}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700/80 disabled:opacity-50"
+            type="button"
+            onClick={() => void loadRepository(selectedClienteId)}
+            title="Atualizar lista de NFs"
+            className="h-8 w-8 inline-flex items-center justify-center rounded-lg bg-white/[0.03] hover:bg-white/[0.06] text-slate-400 hover:text-white border border-white/[0.08] transition-colors duration-150"
           >
-            <FolderSearch className="w-4 h-4 text-sky-400" />
-            <span>{scanning ? 'Escaneando...' : 'Escanear Pasta (04. Rep_NFs)'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-amber-400' : ''}`} />
           </button>
 
           <button
-            onClick={onOpenIngestNF}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 transition-all active:scale-95"
+            type="button"
+            onClick={handleScanFolder}
+            disabled={scanning}
+            className="h-8 inline-flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium bg-white/[0.03] hover:bg-white/[0.06] text-slate-200 border border-white/[0.08] disabled:opacity-50 transition-colors duration-150"
           >
-            <Sparkles className="w-4 h-4 fill-slate-950" />
+            <FolderSearch className="w-3.5 h-3.5 text-sky-400" />
+            <span>{scanning ? 'Escaneando...' : 'Escanear Pasta'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenIngestNF}
+            className="h-8 inline-flex items-center gap-1.5 px-3.5 rounded-lg text-xs font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition-colors duration-150 active:scale-[0.98]"
+          >
+            <Sparkles className="w-3.5 h-3.5 fill-slate-950" />
             <span>+ Ingerir NF (IA)</span>
           </button>
         </div>
       </div>
 
-      {/* KPIs Consolidados */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-4">
-          <span className="text-[10px] font-mono uppercase text-slate-400 block">NFs Únicas</span>
-          <div className="text-2xl font-black text-white font-mono tabular-nums mt-1">
-            {resumo.total_nfs}
-          </div>
-          <span className="text-[11px] text-slate-400 mt-1 block">Sem duplicidade no cliente</span>
-        </div>
-
-        <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-4">
-          <span className="text-[10px] font-mono uppercase text-slate-400 block">
-            Valor Líquido (NFs)
+      {/* Faixa Unificada: Consolidado por Fase + Créditos (sem cards) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 py-2 px-3 rounded-xl bg-[#090d16] border border-white/[0.06] text-xs">
+        {/* Consolidado por Fase */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-semibold">
+            Por Fase
           </span>
-          <div className="text-2xl font-black text-amber-400 font-mono tabular-nums mt-1">
-            R$ {formatBRL(resumo.valor_liquido)}
-          </div>
-          <span className="text-[11px] text-slate-400 mt-1 block">
-            Devoluções: R$ {formatBRL(resumo.valor_devolucoes)}
-          </span>
-        </div>
-
-        <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-4">
-          <span className="text-[10px] font-mono uppercase text-slate-400 block">
-            NFs Rateadas (Split)
-          </span>
-          <div className="text-2xl font-black text-emerald-400 font-mono tabular-nums mt-1">
-            {resumo.nfs_rateadas}
-          </div>
-          <span className="text-[11px] text-slate-400 mt-1 block">
-            Atendendo 2+ fases simultâneas
-          </span>
-        </div>
-
-        <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-4">
-          <span className="text-[10px] font-mono uppercase text-slate-400 block">
-            Pendentes de Alocação
-          </span>
-          <div
-            className={`text-2xl font-black font-mono tabular-nums mt-1 ${
-              resumo.nfs_pendentes_alocacao > 0 ? 'text-rose-400' : 'text-emerald-400'
-            }`}
-          >
-            {resumo.nfs_pendentes_alocacao}
-          </div>
-          <span className="text-[11px] text-slate-400 mt-1 block">
-            {resumo.nfs_pendentes_alocacao === 0 ? '100% fechado por fase' : 'Requer revisão'}
-          </span>
-        </div>
-      </div>
-
-      {/* Totais Alocados por Fase do Cliente */}
-      <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-bold text-white uppercase font-mono tracking-wider">
-            Consolidado por Fase / Obra do Cliente
-          </h2>
-          <button
-            onClick={() => void loadRepository(selectedClienteId)}
-            className="text-xs text-slate-400 hover:text-amber-400 inline-flex items-center gap-1"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Atualizar
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {totaisPorFase.map((f) => (
-            <button
-              key={f.projeto_id}
-              onClick={() => onSelectObraAndNavigate(f.projeto_id, 'dashboard')}
-              className="text-left bg-slate-950/80 hover:bg-slate-900 border border-slate-800 hover:border-amber-400/50 rounded-xl p-4 transition-all"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-900 text-amber-400 border border-slate-700">
-                  {f.codigo_obra || 'FASE'}
-                </span>
-                <span className="text-[10px] font-mono text-slate-400">{f.status}</span>
-              </div>
-              <p className="text-xs font-bold text-white mt-2 truncate">{f.nome}</p>
-              <p className="text-lg font-mono font-black text-emerald-400 tabular-nums mt-1">
-                R$ {formatBRL(f.total_alocado)}
-              </p>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Créditos em Loja Disponíveis para Substituição */}
-      {repoData && (repoData.creditos?.length || 0) > 0 && (
-        <div className="bg-[#0b0f19] border border-emerald-500/30 rounded-2xl p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-emerald-400" />
-                <span>Créditos em Loja & Substituições ({repoData.creditos?.length})</span>
-              </h2>
-              <p className="text-[11px] text-slate-400">
-                Créditos originados de materiais devolvidos e seu abatimento em compras substitutas.
-              </p>
-            </div>
-            <div className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs font-mono">
-              <span className="text-slate-300">Saldo disponível: </span>
-              <strong className="text-emerald-400 font-black">
-                R$ {formatBRL(repoData.creditos_disponiveis_total || 0)}
-              </strong>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {repoData.creditos?.map((cred) => {
-              const candidatas = notasUnicas.filter(
-                (n) =>
-                  n.tipo_documento !== 'devolucao_credito' &&
-                  n.fornecedor_id === cred.fornecedor_id &&
-                  !n.status_fiscal?.startsWith('devolvida')
-              );
-              return (
-                <div
-                  key={cred.id}
-                  className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 space-y-2 text-xs"
+          {totaisPorFase.map((f) => {
+            const isSelected = faseFilter === f.projeto_id;
+            return (
+              <div key={f.projeto_id} className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFaseFilter(isSelected ? 'todas' : f.projeto_id)}
+                  title={`Filtrar NFs de ${f.nome}`}
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md transition-colors duration-150 ${
+                    isSelected
+                      ? 'bg-amber-400/15 text-amber-300 border border-amber-400/30'
+                      : 'hover:bg-white/[0.05] text-slate-300 border border-transparent'
+                  }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <span className="font-bold text-white">{cred.fornecedor_nome}</span>
-                      <span className="ml-2 text-[10px] font-mono text-amber-400">
-                        {cred.numero_nf_origem || cred.compra_origem_id}
-                      </span>
-                    </div>
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                        cred.saldo_disponivel > 0
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                          : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {cred.saldo_disponivel > 0
-                        ? `Saldo R$ ${formatBRL(cred.saldo_disponivel)}`
-                        : '100% Utilizado'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                    <span>Crédito original: R$ {formatBRL(cred.valor_total)}</span>
-                    <span>Utilizado: R$ {formatBRL(cred.valor_utilizado)}</span>
-                  </div>
-                  {cred.observacoes && (
-                    <p className="text-[11px] text-slate-400">{cred.observacoes}</p>
-                  )}
-                  {cred.saldo_disponivel > 0 && candidatas.length > 0 && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <select
-                        value={applyTargetMap[cred.id] || ''}
-                        onChange={(e) =>
-                          setApplyTargetMap((m) => ({ ...m, [cred.id]: e.target.value }))
-                        }
-                        className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white outline-none"
-                      >
-                        <option value="">Selecionar NF substituta...</option>
-                        {candidatas.map((nf) => (
-                          <option key={nf.id} value={nf.id}>
-                            {nf.numero_nf || nf.id} • R$ {formatBRL(nf.valor_total_nf)}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={!applyTargetMap[cred.id] || applyingCreditoId === cred.id}
-                        onClick={() => void handleAplicarCredito(cred.id)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] disabled:opacity-40"
-                      >
-                        {applyingCreditoId === cred.id ? '...' : 'Abater'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                  <span className="font-mono text-[10px] text-amber-400 font-semibold">
+                    {f.codigo_obra || 'FASE'}
+                  </span>
+                  <span className="font-mono font-semibold tabular-nums text-white">
+                    R$ {formatBRL(f.total_alocado)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectObraAndNavigate(f.projeto_id, 'dashboard')}
+                  title={`Abrir resumo de ${f.nome}`}
+                  className="text-[10px] text-slate-500 hover:text-amber-400 transition-colors"
+                >
+                  ↗
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Créditos em Loja (resumo em 1 linha + expansor) */}
+        {creditosAll.length > 0 && (
+          <div className="flex items-center gap-2 pl-3 sm:border-l border-white/[0.06]">
+            <CreditCard
+              className={`w-3.5 h-3.5 ${
+                creditosDisponiveisTotal > 0 ? 'text-emerald-400' : 'text-slate-500'
+              }`}
+            />
+            <span className="text-[11px] text-slate-400">Créditos:</span>
+            <span
+              className={`font-mono font-semibold tabular-nums ${
+                creditosDisponiveisTotal > 0 ? 'text-emerald-400' : 'text-slate-500'
+              }`}
+            >
+              R$ {formatBRL(creditosDisponiveisTotal)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowCreditosPanel((v) => !v)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border border-white/[0.08] transition-colors duration-150"
+            >
+              <span>
+                {creditosAbertos.length > 0
+                  ? `Gerenciar (${creditosAbertos.length})`
+                  : `Histórico (${creditosAll.length})`}
+              </span>
+              {showCreditosPanel ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronRight className="w-3 h-3" />
+              )}
+            </button>
           </div>
+        )}
+      </div>
+
+      {/* Painel Compacto de Créditos (expansível sob demanda) */}
+      {showCreditosPanel && creditosAll.length > 0 && (
+        <div className="rounded-xl bg-[#090d16] border border-emerald-500/20 px-4 py-3 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-emerald-400 font-semibold">
+              Créditos em Loja ({creditosAbertos.length} disponível / {creditosAll.length} total)
+            </span>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showUsedCreditos}
+                onChange={(e) => setShowUsedCreditos(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-900 accent-emerald-500"
+              />
+              <span>Mostrar utilizados</span>
+            </label>
+          </div>
+
+          {creditosVisiveis.length === 0 ? (
+            <p className="text-[11px] text-slate-500 py-1">
+              Nenhum saldo de crédito aberto no momento. Marque &quot;Mostrar utilizados&quot; para consultar o histórico.
+            </p>
+          ) : (
+            <div className="divide-y divide-white/[0.05]">
+              {creditosVisiveis.map((cred) => {
+                const candidatas = notasUnicas.filter(
+                  (n) =>
+                    n.tipo_documento !== 'devolucao_credito' &&
+                    n.fornecedor_id === cred.fornecedor_id &&
+                    !n.status_fiscal?.startsWith('devolvida')
+                );
+                return (
+                  <div
+                    key={cred.id}
+                    className="py-2 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-white">{cred.fornecedor_nome}</span>
+                        <span className="font-mono text-[10px] text-amber-400">
+                          {cred.numero_nf_origem || cred.compra_origem_id}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                          Total R$ {formatBRL(cred.valor_total)} · Usado R${' '}
+                          {formatBRL(cred.valor_utilizado)}
+                        </span>
+                      </div>
+                      {cred.observacoes && (
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {cred.observacoes}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      <span
+                        className={`font-mono text-[11px] font-semibold tabular-nums ${
+                          cred.saldo_disponivel > 0 ? 'text-emerald-400' : 'text-slate-500'
+                        }`}
+                      >
+                        {cred.saldo_disponivel > 0
+                          ? `Saldo R$ ${formatBRL(cred.saldo_disponivel)}`
+                          : 'Utilizado'}
+                      </span>
+
+                      {cred.saldo_disponivel > 0 && candidatas.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={applyTargetMap[cred.id] || ''}
+                            onChange={(e) =>
+                              setApplyTargetMap((m) => ({ ...m, [cred.id]: e.target.value }))
+                            }
+                            className="h-7 bg-[#060911] border border-white/[0.1] rounded-md px-2 text-[11px] text-white outline-none max-w-[180px]"
+                          >
+                            <option value="">NF substituta...</option>
+                            {candidatas.map((nf) => (
+                              <option key={nf.id} value={nf.id} className="bg-[#0b0f19]">
+                                {nf.numero_nf || nf.id} · R$ {formatBRL(nf.valor_total_nf)}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!applyTargetMap[cred.id] || applyingCreditoId === cred.id}
+                            onClick={() => void handleAplicarCredito(cred.id)}
+                            className="h-7 px-2.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] disabled:opacity-40 transition-colors"
+                          >
+                            {applyingCreditoId === cred.id ? '...' : 'Abater'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Scanner de Pasta Física */}
+      {/* Scanner de Pasta Física (exibido apenas quando acionado) */}
       {scanResult && (
-        <div className="bg-[#0b0f19] border border-sky-500/30 rounded-2xl p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-xl bg-[#090d16] border border-sky-500/25 p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <FolderSearch className="w-4 h-4 text-sky-400" />
-                <span>Indexação da Pasta: {scanResult.pasta_verificada}</span>
+              <h3 className="text-xs font-bold text-white flex items-center gap-2">
+                <FolderSearch className="w-3.5 h-3.5 text-sky-400" />
+                <span>Indexação: {scanResult.pasta_verificada}</span>
               </h3>
-              <p className="text-xs text-slate-400">
+              <p className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
                 {scanResult.pasta_acessivel
-                  ? `${scanResult.resumo.total_arquivos} arquivo(s) · ${scanResult.resumo.ja_ingeridos} ingerido(s) · ${scanResult.resumo.pendentes} pendente(s) · ${scanResult.resumo.duplicados} duplicado(s) por SHA-256`
+                  ? `${scanResult.resumo.total_arquivos} arquivo(s) · ${scanResult.resumo.ja_ingeridos} ingerido(s) · ${scanResult.resumo.pendentes} pendente(s) · ${scanResult.resumo.duplicados} duplicado(s)`
                   : scanResult.mensagem}
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setScanResult(null)}
+              className="p-1 rounded text-slate-500 hover:text-white"
+              title="Fechar resultado do scan"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
           {scanResult.arquivos.length > 0 && (
-            <div className="overflow-x-auto max-h-60 overflow-y-auto border border-slate-800 rounded-xl">
+            <div className="overflow-x-auto max-h-52 overflow-y-auto border border-white/[0.06] rounded-lg">
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-950 text-slate-400 font-mono text-[10px] uppercase sticky top-0">
+                <thead className="bg-[#060911] text-slate-500 font-mono text-[10px] uppercase sticky top-0">
                   <tr>
                     <th className="py-2 px-3">Arquivo</th>
-                    <th className="py-2 px-3">SHA-256 (curto)</th>
+                    <th className="py-2 px-3">SHA-256</th>
                     <th className="py-2 px-3">NF Vinculada</th>
                     <th className="py-2 px-3 text-center">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-white/[0.05]">
                   {scanResult.arquivos.map((arq) => (
-                    <tr key={arq.caminho} className="hover:bg-slate-800/30">
-                      <td className="py-2 px-3 font-semibold text-slate-200">{arq.nome_arquivo}</td>
-                      <td className="py-2 px-3 font-mono text-[10px] text-slate-400">
+                    <tr key={arq.caminho} className="hover:bg-white/[0.02]">
+                      <td className="py-1.5 px-3 font-medium text-slate-200">{arq.nome_arquivo}</td>
+                      <td className="py-1.5 px-3 font-mono text-[10px] text-slate-500">
                         {arq.sha256.slice(0, 12)}…
                       </td>
-                      <td className="py-2 px-3 font-mono text-amber-300">
-                        {arq.numero_nf ? `NF ${arq.numero_nf} (R$ ${formatBRL(arq.valor_total || 0)})` : '—'}
+                      <td className="py-1.5 px-3 font-mono text-amber-300 tabular-nums">
+                        {arq.numero_nf
+                          ? `NF ${arq.numero_nf} (R$ ${formatBRL(arq.valor_total || 0)})`
+                          : '—'}
                       </td>
-                      <td className="py-2 px-3 text-center">
+                      <td className="py-1.5 px-3 text-center">
                         {arq.status_ingestao === 'ingerido' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[10px]">
                             <CheckCircle2 className="w-3 h-3" /> Ingerido
@@ -518,7 +603,7 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
                             <Copy className="w-3 h-3" /> Duplicado de {arq.duplicado_de}
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.05] text-slate-300 font-mono text-[10px]">
                             <AlertTriangle className="w-3 h-3 text-amber-400" /> Pendente
                           </span>
                         )}
@@ -532,266 +617,339 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
         </div>
       )}
 
-      {/* Tabela Única de NFs do Cliente com Split */}
-      <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-lg">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-base font-bold text-white flex items-center gap-2">
-            <Receipt className="w-5 h-5 text-amber-400" />
-            <span>Notas Fiscais do Cliente ({notasUnicas.length})</span>
-          </h2>
+      {/* Tabela Principal de NFs com Barra de Filtros (Fornecedor, Fase, Busca) */}
+      <div className="rounded-xl bg-[#090d16] border border-white/[0.06] overflow-hidden">
+        {/* Toolbar de Filtros */}
+        <div className="px-4 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+            {/* Filtro por Fornecedor */}
+            <div className="relative min-w-[200px] max-w-[260px] flex-1 sm:flex-initial">
+              <Store className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <select
+                value={fornecedorFilter}
+                onChange={(e) => setFornecedorFilter(e.target.value)}
+                aria-label="Filtrar por fornecedor"
+                className="w-full h-8 appearance-none bg-[#060911] border border-white/[0.08] focus:border-amber-400/50 rounded-lg pl-8 pr-7 text-xs text-slate-100 font-medium outline-none cursor-pointer truncate"
+              >
+                <option value="todos" className="bg-[#0b0f19]">
+                  Todos os fornecedores ({notasUnicas.length})
+                </option>
+                {fornecedoresOptions.map(([nome, count]) => (
+                  <option key={nome} value={nome} className="bg-[#0b0f19]">
+                    {nome} ({count})
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+            </div>
+
+            {/* Busca por NF / item / texto */}
+            <div className="relative flex-1 min-w-[180px] max-w-xs">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Buscar NF, item ou observação..."
+                className="w-full h-8 bg-[#060911] border border-white/[0.08] focus:border-amber-400/50 rounded-lg pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 outline-none"
+              />
+            </div>
+
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFornecedorFilter('todos');
+                  setFaseFilter('todas');
+                  setSearchTerm('');
+                }}
+                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg text-[11px] font-medium text-slate-400 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] transition-colors"
+              >
+                <X className="w-3 h-3" />
+                <span>Limpar</span>
+              </button>
+            )}
+          </div>
+
+          <div className="text-[11px] font-mono text-slate-400 tabular-nums whitespace-nowrap">
+            {hasActiveFilter ? (
+              <>
+                <strong className="text-white">{notasFiltradas.length}</strong> de {notasUnicas.length}{' '}
+                NFs · <strong className="text-amber-400">R$ {formatBRL(totalFiltradoLiquido)}</strong>
+              </>
+            ) : (
+              <span>{notasUnicas.length} documentos</span>
+            )}
+          </div>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-800 text-[10px] font-mono font-bold text-slate-400 uppercase tracking-wider">
+              <tr className="border-b border-white/[0.06] text-[10px] font-mono font-semibold text-slate-500 uppercase tracking-wider bg-[#060911]/60">
                 <th className="py-2.5 px-3">Data</th>
                 <th className="py-2.5 px-3">Fornecedor</th>
                 <th className="py-2.5 px-3">NF / Doc</th>
-                <th className="py-2.5 px-3">Forma de Pagamento</th>
-                <th className="py-2.5 px-3">Alocação por Fases (Split)</th>
-                <th className="py-2.5 px-3 text-right">Valor Integral</th>
+                <th className="py-2.5 px-3">Pagamento</th>
+                <th className="py-2.5 px-3">Fase / Split</th>
+                <th className="py-2.5 px-3 text-right">Valor</th>
                 <th className="py-2.5 px-3 text-center">Ações</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60 text-xs">
-              {notasUnicas.map((nf) => {
-                const isDevolucaoDoc = nf.tipo_documento === 'devolucao_credito';
-                const credUtilizado = Number(nf.credito_utilizado || 0);
-                const desembolsoLiq =
-                  nf.valor_desembolso_liquido !== undefined
-                    ? Number(nf.valor_desembolso_liquido)
-                    : isDevolucaoDoc
-                    ? 0
-                    : Math.max(0, Number(nf.valor_total_nf) - credUtilizado);
-                const compraShim: CompraReal = {
-                  id: nf.id,
-                  projetoId: nf.projeto_id || '',
-                  descricao: nf.observacoes || '',
-                  categoria: 'Materiais',
-                  fornecedorLoja: nf.fornecedor_nome,
-                  data: nf.data_compra,
-                  quantidade: 1,
-                  unidade: 'un',
-                  valorUnitario: Number(nf.valor_total_nf),
-                  valorTotal: Number(nf.valor_total_nf),
-                  valorTotalNf: Number(nf.valor_total_nf),
-                  creditoUtilizado: credUtilizado,
-                  tipoDocumento: nf.tipo_documento,
-                  statusFiscal: nf.status_fiscal,
-                  numeroNotaFiscal: nf.numero_nf || undefined,
-                  formaPagamento: (nf.forma_pagamento as CompraReal['formaPagamento']) || 'cartao_credito',
-                  condicaoPagamento: nf.condicao_pagamento,
-                  quantidadeParcelas: nf.quantidade_parcelas,
-                  valorFrete: Number((nf as any).valor_frete || 0),
-                  valorDesconto: Number((nf as any).valor_desconto_geral || 0),
-                  itensFaturados: (nf.itens || []).map((it: any) => ({
-                    id: it.id,
-                    descricao: it.descricao,
-                    quantidade: Number(it.qtd_comprada || 0),
+            <tbody className="divide-y divide-white/[0.05] text-xs">
+              {notasFiltradas.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-slate-500 text-xs">
+                    Nenhuma nota fiscal encontrada para o filtro selecionado.
+                  </td>
+                </tr>
+              ) : (
+                notasFiltradas.map((nf) => {
+                  const isDevolucaoDoc = nf.tipo_documento === 'devolucao_credito';
+                  const credUtilizado = Number(nf.credito_utilizado || 0);
+                  const desembolsoLiq =
+                    nf.valor_desembolso_liquido !== undefined
+                      ? Number(nf.valor_desembolso_liquido)
+                      : isDevolucaoDoc
+                      ? 0
+                      : Math.max(0, Number(nf.valor_total_nf) - credUtilizado);
+                  const compraShim: CompraReal = {
+                    id: nf.id,
+                    projetoId: nf.projeto_id || '',
+                    descricao: nf.observacoes || '',
+                    categoria: 'Materiais',
+                    fornecedorLoja: nf.fornecedor_nome,
+                    data: nf.data_compra,
+                    quantidade: 1,
                     unidade: 'un',
-                    valorUnitario: Number(it.preco_unitario_real || 0),
-                    valorTotal: Number(it.subtotal || 0),
-                    qtdDevolvida: Number(it.qtd_devolvida || 0),
-                    qtdDisponivelDevolucao:
-                      it.qtd_disponivel_devolucao !== undefined
-                        ? Number(it.qtd_disponivel_devolucao)
-                        : Math.max(0, Number(it.qtd_comprada || 0) - Number(it.qtd_devolvida || 0)),
-                    valorDevolvido: Number(it.valor_devolvido || 0),
-                    statusItemCompra: it.status_item_compra || 'ativo',
-                    itemProjetoIdSugerido: it.item_projeto_id || undefined,
-                    projetoIdDestino: it.projeto_id || undefined,
-                  })),
-                  status: 'pago',
-                };
+                    valorUnitario: Number(nf.valor_total_nf),
+                    valorTotal: Number(nf.valor_total_nf),
+                    valorTotalNf: Number(nf.valor_total_nf),
+                    creditoUtilizado: credUtilizado,
+                    tipoDocumento: nf.tipo_documento,
+                    statusFiscal: nf.status_fiscal,
+                    numeroNotaFiscal: nf.numero_nf || undefined,
+                    formaPagamento:
+                      (nf.forma_pagamento as CompraReal['formaPagamento']) || 'cartao_credito',
+                    condicaoPagamento: nf.condicao_pagamento,
+                    quantidadeParcelas: nf.quantidade_parcelas,
+                    valorFrete: Number((nf as any).valor_frete || 0),
+                    valorDesconto: Number((nf as any).valor_desconto_geral || 0),
+                    itensFaturados: (nf.itens || []).map((it: any) => ({
+                      id: it.id,
+                      descricao: it.descricao,
+                      quantidade: Number(it.qtd_comprada || 0),
+                      unidade: 'un',
+                      valorUnitario: Number(it.preco_unitario_real || 0),
+                      valorTotal: Number(it.subtotal || 0),
+                      qtdDevolvida: Number(it.qtd_devolvida || 0),
+                      qtdDisponivelDevolucao:
+                        it.qtd_disponivel_devolucao !== undefined
+                          ? Number(it.qtd_disponivel_devolucao)
+                          : Math.max(
+                              0,
+                              Number(it.qtd_comprada || 0) - Number(it.qtd_devolvida || 0)
+                            ),
+                      valorDevolvido: Number(it.valor_devolvido || 0),
+                      statusItemCompra: it.status_item_compra || 'ativo',
+                      itemProjetoIdSugerido: it.item_projeto_id || undefined,
+                      projetoIdDestino: it.projeto_id || undefined,
+                    })),
+                    status: 'pago',
+                  };
 
-                const isExpanded = Boolean(expandedCompraIds[nf.id]);
-                const itensCount = compraShim.itensFaturados?.length || 0;
+                  const isExpanded = Boolean(expandedCompraIds[nf.id]);
+                  const itensCount = compraShim.itensFaturados?.length || 0;
 
-                return (
-                  <React.Fragment key={nf.id}>
-                  <tr className={`transition-colors ${isExpanded ? 'bg-slate-800/40' : 'hover:bg-slate-800/30'}`}>
-                    <td className="py-3 px-3 font-mono text-slate-400 whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => toggleExpandCompra(nf.id)}
-                        className="inline-flex items-center gap-1.5 text-slate-300 hover:text-amber-400 transition-colors"
-                        title="Abrir / recolher itens desta NF"
+                  return (
+                    <React.Fragment key={nf.id}>
+                      <tr
+                        className={`transition-colors duration-150 ${
+                          isExpanded ? 'bg-white/[0.04]' : 'hover:bg-white/[0.025]'
+                        }`}
                       >
-                        {isExpanded ? (
-                          <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                        )}
-                        <span>{nf.data_compra}</span>
-                      </button>
-                    </td>
-                    <td className="py-3 px-3 font-bold text-white">
-                      <div>{nf.fornecedor_nome}</div>
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        <button
-                          type="button"
-                          onClick={() => toggleExpandCompra(nf.id)}
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono border transition-colors ${
-                            isExpanded
-                              ? 'bg-amber-400 text-slate-950 border-amber-400 font-bold'
-                              : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-400/50 hover:text-amber-300'
-                          }`}
-                        >
-                          <Package className="w-2.5 h-2.5" />
-                          <span>{itensCount > 0 ? `Abrir itens (${itensCount})` : 'Ver detalhes'}</span>
-                        </button>
-                        {isDevolucaoDoc && (
-                          <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[9px] font-mono text-rose-300">
-                            DEVOLUÇÃO / CRÉDITO
-                          </span>
-                        )}
-                        {(nf.status_fiscal === 'devolvida_credito' ||
-                          nf.status_fiscal === 'estornada') && (
-                          <span className="px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-[9px] font-mono text-rose-300">
-                            Devolvida ({nf.status_fiscal === 'devolvida_credito' ? 'Crédito' : 'Estorno'})
-                          </span>
-                        )}
-                        {nf.status_fiscal === 'devolvida_parcial' && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[9px] font-mono text-amber-300">
-                            Devolvida Parcial
-                          </span>
-                        )}
-                        {credUtilizado > 0 && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[9px] font-mono text-emerald-300">
-                            Crédito abatido: R$ {formatBRL(credUtilizado)} • Caixa: R$ {formatBRL(desembolsoLiq)}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 font-mono text-[11px] text-amber-400 whitespace-nowrap">
-                      {nf.numero_nf || 'S/N'}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      {isDevolucaoDoc ? (
-                        <span className="text-[10px] font-mono text-slate-500">Crédito / Abatimento</span>
-                      ) : (
-                        <PaymentConditionControl
-                          compra={compraShim}
-                          onChange={(updates) => {
-                            onCompraPaymentUpdated(nf.id, updates);
-                            setTimeout(() => void loadRepository(selectedClienteId), 300);
-                          }}
-                        />
-                      )}
-                    </td>
-                    <td className="py-3 px-3">
-                      <div className="flex flex-wrap gap-1">
-                        {(nf.alocacoes || []).map((al: any) => (
-                          <span
-                            key={al.id || al.projeto_id}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border ${
-                              nf.is_split
-                                ? 'bg-amber-400/10 text-amber-300 border-amber-400/30'
-                                : 'bg-slate-900 text-slate-300 border-slate-700'
-                            }`}
-                          >
-                            <strong>{al.codigo_obra || al.projeto_nome}:</strong>
-                            {Number(al.percentual_alocado).toFixed(0)}% (R$ {formatBRL(al.valor_alocado)})
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td
-                      className={`py-3 px-3 text-right font-mono font-black tabular-nums whitespace-nowrap ${
-                        isDevolucaoDoc ? 'text-rose-400' : 'text-white'
-                      }`}
-                    >
-                      {isDevolucaoDoc ? `- R$ ${formatBRL(nf.valor_total_nf)}` : `R$ ${formatBRL(nf.valor_total_nf)}`}
-                    </td>
-                    <td className="py-3 px-3 text-center">
-                      {!isDevolucaoDoc && (
-                        <div className="inline-flex items-center gap-1.5 flex-wrap justify-center">
+                        <td className="py-2.5 px-3 font-mono text-slate-400 whitespace-nowrap tabular-nums">
                           <button
                             type="button"
-                            onClick={() =>
-                              setSplitTarget({
-                                compraId: nf.id,
-                                numeroNotaFiscal: nf.numero_nf || undefined,
-                                fornecedorNome: nf.fornecedor_nome,
-                                dataCompra: nf.data_compra,
-                                valorTotalNf: Number(nf.valor_total_nf),
-                                alocacoesAtuais: (nf.alocacoes || []).map((a: any) => ({
-                                  id: a.id,
-                                  compraId: a.compra_id,
-                                  projetoId: a.projeto_id,
-                                  projetoNome: a.projeto_nome,
-                                  codigoObra: a.codigo_obra,
-                                  criterioSplit: a.criterio_split,
-                                  percentualAlocado: Number(a.percentual_alocado),
-                                  valorAlocado: Number(a.valor_alocado),
-                                })),
-                                itens: (nf.itens || []).map((it: any) => ({
-                                  id: it.id,
-                                  descricao: it.descricao,
-                                  subtotal: Number(it.subtotal),
-                                  projetoId: it.projeto_id,
-                                })),
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-amber-400 hover:text-slate-950 text-amber-400 border border-amber-400/30 text-[11px] font-bold transition-colors"
+                            onClick={() => toggleExpandCompra(nf.id)}
+                            className="inline-flex items-center gap-1.5 text-slate-300 hover:text-amber-400 transition-colors"
+                            title="Abrir / recolher itens desta NF"
                           >
-                            <Split className="w-3.5 h-3.5" />
-                            <span>Ratear</span>
+                            {isExpanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                            )}
+                            <span>{nf.data_compra}</span>
                           </button>
-                          {onOpenDevolucaoModal &&
-                            nf.status_fiscal !== 'devolvida_credito' &&
-                            nf.status_fiscal !== 'estornada' && (
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold text-white">{nf.fornecedor_nome}</div>
+                          <div className="flex flex-wrap gap-1 mt-1">
                             <button
                               type="button"
-                              onClick={() => onOpenDevolucaoModal(compraShim)}
-                              title="Registrar devolução e crédito em loja"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-rose-500 hover:text-white text-rose-400 border border-rose-500/30 text-[11px] font-bold transition-colors"
+                              onClick={() => toggleExpandCompra(nf.id)}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors ${
+                                isExpanded
+                                  ? 'bg-amber-400/15 text-amber-300 border-amber-400/40 font-semibold'
+                                  : 'bg-white/[0.03] text-slate-400 border-white/[0.08] hover:text-slate-200'
+                              }`}
                             >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Devolver</span>
+                              <Package className="w-2.5 h-2.5" />
+                              <span>{itensCount > 0 ? `Itens (${itensCount})` : 'Detalhes'}</span>
                             </button>
+                            {isDevolucaoDoc && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] font-mono text-rose-300">
+                                DEVOLUÇÃO
+                              </span>
+                            )}
+                            {(nf.status_fiscal === 'devolvida_credito' ||
+                              nf.status_fiscal === 'estornada') && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 text-[10px] font-mono text-rose-300">
+                                Devolvida
+                              </span>
+                            )}
+                            {nf.status_fiscal === 'devolvida_parcial' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-mono text-amber-300">
+                                Parcial
+                              </span>
+                            )}
+                            {credUtilizado > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-mono text-emerald-300 tabular-nums">
+                                Créd. R$ {formatBRL(credUtilizado)} · Caixa R${' '}
+                                {formatBRL(desembolsoLiq)}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-amber-400 whitespace-nowrap">
+                          {nf.numero_nf || 'S/N'}
+                        </td>
+                        <td className="py-2 px-3">
+                          {isDevolucaoDoc ? (
+                            <span className="text-[10px] font-mono text-slate-500">Crédito</span>
+                          ) : (
+                            <PaymentConditionControl
+                              compra={compraShim}
+                              onChange={(updates) => {
+                                onCompraPaymentUpdated(nf.id, updates);
+                                setTimeout(() => void loadRepository(selectedClienteId), 300);
+                              }}
+                            />
                           )}
-                        </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex flex-wrap gap-1">
+                            {(nf.alocacoes || []).map((al: any) => (
+                              <span
+                                key={al.id || al.projeto_id}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border tabular-nums ${
+                                  nf.is_split
+                                    ? 'bg-amber-400/10 text-amber-300 border-amber-400/30'
+                                    : 'bg-white/[0.03] text-slate-300 border-white/[0.08]'
+                                }`}
+                              >
+                                <strong>{al.codigo_obra || al.projeto_nome}</strong>
+                                {nf.is_split ? ` ${Number(al.percentual_alocado).toFixed(0)}%` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                            isDevolucaoDoc ? 'text-rose-400' : 'text-white'
+                          }`}
+                        >
+                          {isDevolucaoDoc
+                            ? `- R$ ${formatBRL(nf.valor_total_nf)}`
+                            : `R$ ${formatBRL(nf.valor_total_nf)}`}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          {!isDevolucaoDoc && (
+                            <div className="inline-flex items-center gap-1 justify-center">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSplitTarget({
+                                    compraId: nf.id,
+                                    numeroNotaFiscal: nf.numero_nf || undefined,
+                                    fornecedorNome: nf.fornecedor_nome,
+                                    dataCompra: nf.data_compra,
+                                    valorTotalNf: Number(nf.valor_total_nf),
+                                    alocacoesAtuais: (nf.alocacoes || []).map((a: any) => ({
+                                      id: a.id,
+                                      compraId: a.compra_id,
+                                      projetoId: a.projeto_id,
+                                      projetoNome: a.projeto_nome,
+                                      codigoObra: a.codigo_obra,
+                                      criterioSplit: a.criterio_split,
+                                      percentualAlocado: Number(a.percentual_alocado),
+                                      valorAlocado: Number(a.valor_alocado),
+                                    })),
+                                    itens: (nf.itens || []).map((it: any) => ({
+                                      id: it.id,
+                                      descricao: it.descricao,
+                                      subtotal: Number(it.subtotal),
+                                      projetoId: it.projeto_id,
+                                    })),
+                                  })
+                                }
+                                title="Ratear NF entre fases"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.04] hover:bg-amber-400 hover:text-slate-950 text-amber-300 border border-white/[0.08] text-[11px] font-medium transition-colors"
+                              >
+                                <Split className="w-3 h-3" />
+                                <span>Ratear</span>
+                              </button>
+                              {onOpenDevolucaoModal &&
+                                nf.status_fiscal !== 'devolvida_credito' &&
+                                nf.status_fiscal !== 'estornada' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenDevolucaoModal(compraShim)}
+                                    title="Registrar devolução e crédito em loja"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.04] hover:bg-rose-500 hover:text-white text-rose-400 border border-white/[0.08] text-[11px] font-medium transition-colors"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Devolver</span>
+                                  </button>
+                                )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <NfItensExpandPanel
+                          compra={compraShim}
+                          obras={obrasCliente}
+                          colSpan={7}
+                          onDevolverItem={onOpenDevolucaoModal}
+                          onChangeItemFase={onChangeItemFase}
+                        />
                       )}
-                    </td>
-                  </tr>
-                  {isExpanded && (
-                    <NfItensExpandPanel
-                      compra={compraShim}
-                      obras={obrasCliente}
-                      colSpan={7}
-                      onDevolverItem={onOpenDevolucaoModal}
-                    />
-                  )}
-                  </React.Fragment>
-                );
-              })}
+                    </React.Fragment>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Cronograma de Desembolso Consolidado do Cliente */}
+      {/* Faixa Compacta de Desembolso Mensal (sem cards pesados) */}
       {repoData && repoData.cronograma_desembolso.length > 0 && (
-        <div className="bg-[#0b0f19] border border-slate-800/80 rounded-2xl p-5 sm:p-6">
-          <h2 className="text-base font-bold text-white flex items-center gap-2 mb-3">
-            <CreditCard className="w-5 h-5 text-amber-400" />
-            <span>Cronograma de Desembolso Consolidado do Cliente</span>
-          </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
-            {repoData.cronograma_desembolso.map((m) => (
-              <div key={m.mes_chave} className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                <div className="text-[10px] font-mono font-bold text-slate-400">{m.mes_chave}</div>
-                <div className="text-sm font-mono font-black text-amber-400 tabular-nums mt-1">
-                  R$ {formatBRL(m.valor_total)}
-                </div>
-                <div className="text-[10px] font-mono text-slate-500 mt-0.5">
-                  {m.quantidade_parcelas} parcela(s)
-                </div>
-              </div>
-            ))}
-          </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 py-2.5 px-3.5 rounded-xl bg-[#090d16] border border-white/[0.06] text-xs">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-semibold">
+            Desembolso
+          </span>
+          {repoData.cronograma_desembolso.map((m) => (
+            <div key={m.mes_chave} className="inline-flex items-baseline gap-1.5 font-mono tabular-nums">
+              <span className="text-[10px] text-slate-500">{m.mes_chave}</span>
+              <span className="text-xs font-semibold text-slate-200">
+                R$ {formatBRL(m.valor_total)}
+              </span>
+              <span className="text-[10px] text-slate-600">({m.quantidade_parcelas}x)</span>
+            </div>
+          ))}
         </div>
       )}
 

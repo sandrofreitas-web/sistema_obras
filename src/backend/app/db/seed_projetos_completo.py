@@ -18,6 +18,7 @@ from app.models.entities import (
     ItemProjeto,
     EtapaObra,
     ServicoMaoObra,
+    PagamentoMaoObra,
     Compra,
     ParcelaPagamento,
     ItemCompra,
@@ -89,7 +90,15 @@ def seed_projetos_e_dados_completos(db: Session):
         {"id": 11, "nome": "Hiper Pedras Marmoraria", "tipo_parceiro": "Marmoraria", "especialidade": "Soleiras, Peitoris e Divisórias Institucionais", "status": "Homologado"},
     ]
     for f_data in fornecedores_lista:
-        f_exist = db.query(Fornecedor).filter(Fornecedor.nome == f_data["nome"]).first()
+        first_token = f_data["nome"].split()[0]
+        f_exist = (
+            db.query(Fornecedor)
+            .filter(
+                (Fornecedor.nome == f_data["nome"])
+                | (Fornecedor.nome.ilike(f"%{first_token}%"))
+            )
+            .first()
+        )
         if not f_exist:
             payload_f = {k: v for k, v in f_data.items() if k != "id"}
             db.add(Fornecedor(**payload_f))
@@ -222,20 +231,20 @@ def seed_projetos_e_dados_completos(db: Session):
     # Mão de obra Pastoral
     mo_pastoral = db.query(ServicoMaoObra).filter_by(projeto_id=pastoral_id).first()
     if not mo_pastoral:
-        db.add(
-            ServicoMaoObra(
-                id="mo-pastoral-wagner",
-                projeto_id=pastoral_id,
-                prestador_nome="Profissional Wagner",
-                escopo_etapa="Demolições, hidráulica, elétrica, contrapiso, impermeabilização, revestimentos e louças Casa Pastoral",
-                valor_contratado=17000.00,
-                valor_pago_acumulado=0.00,
-                status="Em Andamento",
-            )
+        mo_pastoral = ServicoMaoObra(
+            id="mo-pastoral-wagner",
+            projeto_id=pastoral_id,
+            prestador_nome="Profissional Wagner",
+            escopo_etapa="Banheiro Casa Pastoral (demolições, hidráulica, elétrica, contrapiso, impermeabilização, revestimentos e louças)",
+            valor_contratado=17000.00,
+            valor_pago_acumulado=17000.00,
+            status="Concluído",
         )
+        db.add(mo_pastoral)
     else:
         mo_pastoral.valor_contratado = 17000.00
-        mo_pastoral.status = "Em Andamento"
+        mo_pastoral.valor_pago_acumulado = 17000.00
+        mo_pastoral.status = "Concluído"
     db.commit()
 
     # Etapas Pastoral
@@ -498,8 +507,8 @@ def seed_projetos_e_dados_completos(db: Session):
             area_total_m2=14.25,
             data_inicio=date(2026, 11, 3),
             data_previsao_fim=date(2026, 12, 5),
-            orcamento_teto=28325.00,
-            orcamento_mao_obra=15500.00,
+            orcamento_teto=32225.00,
+            orcamento_mao_obra=19400.00,
             orcamento_materiais=12825.00,
             reserva_tecnica=2500.00,
             descricao="Conversão para Banheiro Feminino (Opção 2 — 3,84m x 3,71m): 3 cabines sanitárias + 1 cabine chuveiro em Laminado TS 10mm, bancada 2,07m c/ 3 cubas Kohler Taut, Porcelanato Portinari Verona 90x90 e Parede Incepa Glacial Snow 32x59.",
@@ -512,8 +521,8 @@ def seed_projetos_e_dados_completos(db: Session):
         proj_masculino.tipo_obra = "Reforma Sanitária Coletiva (Feminino Opção 2)"
         proj_masculino.endereco_obra = "Templo Principal — Banheiro Feminino (Opção 2)"
         proj_masculino.area_total_m2 = 14.25
-        proj_masculino.orcamento_teto = 28325.00
-        proj_masculino.orcamento_mao_obra = 15500.00
+        proj_masculino.orcamento_teto = 32225.00
+        proj_masculino.orcamento_mao_obra = 19400.00
         proj_masculino.orcamento_materiais = 12825.00
         proj_masculino.reserva_tecnica = 2500.00
         proj_masculino.descricao = "Conversão para Banheiro Feminino (Opção 2 — 3,84m x 3,71m): 3 cabines sanitárias + 1 cabine chuveiro em Laminado TS 10mm, bancada 2,07m c/ 3 cubas Kohler Taut, Porcelanato Portinari Verona 90x90 e Parede Incepa Glacial Snow 32x59."
@@ -542,19 +551,74 @@ def seed_projetos_e_dados_completos(db: Session):
         cen_bf.nome = "Detalhamento Executivo Oficial (Banheiro Feminino Opção 2)"
     db.commit()
 
-    # Mão de obra Masculino
-    if not db.query(ServicoMaoObra).filter_by(projeto_id=masc_id).first():
-        db.add(
-            ServicoMaoObra(
-                id="mo-masculino-wagner",
-                projeto_id=masc_id,
-                prestador_nome="Profissional Wagner",
-                escopo_etapa="Demolições, hidráulica/elétrica para 2 bacias e 2 mictórios, contrapiso, impermeabilização, divisórias de granito e acabamentos Bloco Masculino",
-                valor_contratado=15500.00,
-                valor_pago_acumulado=0.00,
-                status="A Iniciar",
-            )
+    # Mão de obra Banheiro Feminino (R$ 15.500) + Extras (R$ 3.900) — Wagner
+    mo_fem = db.query(ServicoMaoObra).filter_by(id="mo-masculino-wagner").first()
+    if not mo_fem:
+        mo_fem = ServicoMaoObra(
+            id="mo-masculino-wagner",
+            projeto_id=masc_id,
+            prestador_nome="Profissional Wagner",
+            escopo_etapa="Banheiro Feminino (demolições, hidráulica/elétrica, contrapiso, impermeabilização, revestimentos e acabamentos)",
+            valor_contratado=15500.00,
+            valor_pago_acumulado=6000.00,
+            status="Em Andamento",
         )
+        db.add(mo_fem)
+    else:
+        mo_fem.escopo_etapa = "Banheiro Feminino (demolições, hidráulica/elétrica, contrapiso, impermeabilização, revestimentos e acabamentos)"
+        mo_fem.valor_contratado = 15500.00
+        mo_fem.valor_pago_acumulado = 6000.00
+        mo_fem.status = "Em Andamento"
+
+    mo_extras = db.query(ServicoMaoObra).filter_by(id="mo-extras-wagner").first()
+    if not mo_extras:
+        mo_extras = ServicoMaoObra(
+            id="mo-extras-wagner",
+            projeto_id=masc_id,
+            prestador_nome="Profissional Wagner",
+            escopo_etapa="Extras (Pintura Lateral, retirada das paredes, manutenção dos telhados e rufos)",
+            valor_contratado=3900.00,
+            valor_pago_acumulado=0.00,
+            status="Em Andamento",
+        )
+        db.add(mo_extras)
+    else:
+        mo_extras.escopo_etapa = "Extras (Pintura Lateral, retirada das paredes, manutenção dos telhados e rufos)"
+        mo_extras.valor_contratado = 3900.00
+        mo_extras.valor_pago_acumulado = 0.00
+        mo_extras.status = "Em Andamento"
+    db.flush()
+
+    # Pagamentos datados ao Wagner (23/10, 06/11, 21/11 = R$ 23.000 pagos + 12/12 = R$ 13.400 programado -> Total R$ 36.400)
+    pagamentos_wagner = [
+        ("pag-wagner-20261023", pastoral_id, "mo-pastoral-wagner", date(2026, 10, 23), 8000.00, "Pago", "1ª Parcela Mão de Obra Wagner (Banheiro Casa Pastoral)"),
+        ("pag-wagner-20261106", pastoral_id, "mo-pastoral-wagner", date(2026, 11, 6), 7000.00, "Pago", "2ª Parcela Mão de Obra Wagner (Banheiro Casa Pastoral)"),
+        ("pag-wagner-20261121", masc_id, "mo-masculino-wagner", date(2026, 11, 21), 8000.00, "Pago", "3ª Parcela Wagner (R$ 2.000 saldo Casa Pastoral + R$ 6.000 Banheiro Feminino)"),
+        ("pag-wagner-20261212", masc_id, "mo-masculino-wagner", date(2026, 12, 12), 13400.00, "Programado", "4ª Parcela Final Wagner (R$ 9.500 saldo Banheiro Feminino + R$ 3.900 Extras)"),
+    ]
+    for pid_pag, proj_pag, mo_id, dt_pag, val_pag, st_pag, obs_pag in pagamentos_wagner:
+        p_exist = db.query(PagamentoMaoObra).filter_by(id=pid_pag).first()
+        if not p_exist:
+            db.add(
+                PagamentoMaoObra(
+                    id=pid_pag,
+                    cliente_id="cli-icenv",
+                    projeto_id=proj_pag,
+                    servico_mo_id=mo_id,
+                    prestador_nome="Profissional Wagner",
+                    data_pagamento=dt_pag,
+                    valor_pago=val_pag,
+                    forma_pagamento="Pix",
+                    status=st_pag,
+                    observacoes=obs_pag,
+                )
+            )
+        else:
+            p_exist.data_pagamento = dt_pag
+            p_exist.valor_pago = val_pag
+            p_exist.status = st_pag
+            p_exist.observacoes = obs_pag
+    db.commit()
 
     # Etapas Masculino
     etapas_masculino_data = [

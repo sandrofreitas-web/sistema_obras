@@ -3,17 +3,22 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
 
-// Registrar Service Worker para PWA Offline-First
+// Registrar/atualizar Service Worker e purgar caches obsoletos em dev local
 if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
-      .register('/sw.js')
+      .register('/sw.js', { updateViaCache: 'none' })
       .then((reg) => {
         console.log('PWA ServiceWorker registrado:', reg.scope);
-        // Forçar busca de atualização imediata na rede
         reg.update().catch(() => {});
 
-        // Se já houver um worker esperando, força ele a assumir imediatamente
+        if ('caches' in window && import.meta.env.DEV) {
+          caches
+            .keys()
+            .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+            .catch(() => {});
+        }
+
         if (reg.waiting) {
           reg.waiting.postMessage({ type: 'SKIP_WAITING' });
         }
@@ -23,7 +28,6 @@ if ('serviceWorker' in navigator && window.location.protocol.startsWith('http'))
           if (newWorker) {
             newWorker.addEventListener('statechange', () => {
               if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                // Nova versão detectada: assume imediatamente
                 console.log('Nova versão encontrada! Ativando...');
                 newWorker.postMessage({ type: 'SKIP_WAITING' });
               }
@@ -34,7 +38,6 @@ if ('serviceWorker' in navigator && window.location.protocol.startsWith('http'))
       .catch((err) => console.log('Falha no ServiceWorker:', err));
   });
 
-  // Atualização transparente quando um novo worker assume o controle
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!refreshing) {

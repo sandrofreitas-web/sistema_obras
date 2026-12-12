@@ -245,9 +245,77 @@ export interface EtapaObra {
   percentualAvanco: number; // 0 a 100
   dataInicioEstimada?: string;
   dataFimEstimada?: string;
-  status: 'nao_iniciada' | 'em_andamento' | 'concluida';
+  status: 'nao_iniciada' | 'em_andamento' | 'concluida' | 'pausada';
+  responsavel?: string;
+  orcamentoPrevisto?: number;
+  pesoPercentual?: number;
   observacoes?: string;
   fotosDiario: FotoDiario[];
+}
+
+export type CategoriaServicoObra =
+  | 'empreitada_global'
+  | 'demolicao_civil'
+  | 'hidraulica_eletrica'
+  | 'revestimentos'
+  | 'marmoraria'
+  | 'gesso_drywall'
+  | 'marcenaria_divisorias'
+  | 'pintura'
+  | 'cacamba_limpeza'
+  | 'projeto_laudo'
+  | 'aditivo_extra';
+
+export type RegimeServicoObra = 'empreitada_fechada' | 'preco_unitario' | 'diaria' | 'aditivo';
+
+export type StatusServicoObra =
+  | 'cotacao'
+  | 'contratado'
+  | 'em_execucao'
+  | 'medido'
+  | 'concluido'
+  | 'pausado'
+  | 'cancelado';
+
+export interface ServicoObra {
+  id: string;
+  projetoId: string;
+  clienteId?: string;
+  etapaId?: string;
+  ambienteId?: string;
+  codigoServico?: string;
+  titulo: string;
+  escopoDetalhado: string;
+  categoria: CategoriaServicoObra;
+  regime: RegimeServicoObra;
+  prestadorNome: string;
+  prestadorContato?: string;
+  unidade?: string;
+  quantidade?: number;
+  valorUnitario?: number;
+  valorContratado: number;
+  percentualExecutado: number; // 0 a 100
+  dataInicio?: string;
+  dataPrevisaoFim?: string;
+  status: StatusServicoObra;
+  observacoes?: string;
+  criadoEm?: string;
+  atualizadoEm?: string;
+}
+
+export interface PagamentoServico {
+  id: string;
+  servicoId: string;
+  projetoId: string;
+  clienteId?: string;
+  prestadorNome: string;
+  descricaoParcela: string;
+  dataPagamento: string; // YYYY-MM-DD
+  valor: number;
+  formaPagamento: 'pix' | 'transferencia' | 'boleto' | 'cartao_credito' | 'cartao_debito' | 'dinheiro';
+  status: 'pago' | 'programado' | 'pendente';
+  observacoes?: string;
+  criadoEm?: string;
 }
 
 export interface Cliente {
@@ -299,10 +367,13 @@ export interface Projeto {
   dataPrevisao: string;
   status: 'planejamento' | 'em_andamento' | 'concluido' | 'pausado';
   contingenciaPercent: number; // ex: 10%
+  permissaoEdicaoEtapas?: boolean;
   cenarioAtivoId: string;
   cenarios: Cenario[];
   ambientes: Ambiente[];
   etapas: EtapaObra[];
+  servicos?: ServicoObra[];
+  pagamentosServicos?: PagamentoServico[];
   compras: CompraReal[];
   criadoEm: string;
   atualizadoEm: string;

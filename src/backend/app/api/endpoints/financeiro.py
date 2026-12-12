@@ -15,6 +15,7 @@ from app.models.entities import (
     ItemCompra,
     ItemDevolucao,
     ServicoMaoObra,
+    PagamentoMaoObra,
     RegistroAuditoria,
     Material,
 )
@@ -728,6 +729,74 @@ def get_relatorio_executivo_financeiro(projeto_id: Optional[str] = None, db: Ses
     }
 
 
+@router.get("/clientes/{cliente_id}/mao-de-obra")
+def get_mao_de_obra_cliente(cliente_id: str, db: Session = Depends(get_db)):
+    """Retorna contratos de mão de obra e histórico de pagamentos datados do cliente."""
+    obras = db.query(Projeto).filter_by(cliente_id=cliente_id).all()
+    obra_ids = [o.id for o in obras]
+    obra_map = {o.id: o for o in obras}
+
+    contratos = (
+        db.query(ServicoMaoObra).filter(ServicoMaoObra.projeto_id.in_(obra_ids)).all()
+        if obra_ids
+        else []
+    )
+    pagamentos = (
+        db.query(PagamentoMaoObra)
+        .filter(PagamentoMaoObra.cliente_id == cliente_id)
+        .order_by(PagamentoMaoObra.data_pagamento)
+        .all()
+    )
+
+    total_contratado = round(sum(float(c.valor_contratado or 0) for c in contratos), 2)
+    total_pago = round(
+        sum(float(p.valor_pago or 0) for p in pagamentos if (p.status or "").lower() == "pago"),
+        2,
+    )
+    total_programado = round(
+        sum(float(p.valor_pago or 0) for p in pagamentos if (p.status or "").lower() != "pago"),
+        2,
+    )
+
+    return {
+        "cliente_id": cliente_id,
+        "resumo": {
+            "total_contratado": total_contratado,
+            "total_pago": total_pago,
+            "total_programado": total_programado,
+            "saldo_restante": round(max(0.0, total_contratado - total_pago), 2),
+        },
+        "contratos": [
+            {
+                "id": c.id,
+                "projeto_id": c.projeto_id,
+                "codigo_obra": obra_map[c.projeto_id].codigo_obra if c.projeto_id in obra_map else None,
+                "projeto_nome": obra_map[c.projeto_id].nome if c.projeto_id in obra_map else None,
+                "prestador_nome": c.prestador_nome,
+                "escopo_etapa": c.escopo_etapa,
+                "valor_contratado": float(c.valor_contratado or 0),
+                "valor_pago_acumulado": float(c.valor_pago_acumulado or 0),
+                "status": c.status,
+            }
+            for c in contratos
+        ],
+        "pagamentos": [
+            {
+                "id": p.id,
+                "projeto_id": p.projeto_id,
+                "servico_mo_id": p.servico_mo_id,
+                "prestador_nome": p.prestador_nome,
+                "data_pagamento": str(p.data_pagamento),
+                "valor_pago": float(p.valor_pago or 0),
+                "forma_pagamento": p.forma_pagamento,
+                "status": p.status,
+                "observacoes": p.observacoes,
+            }
+            for p in pagamentos
+        ],
+    }
+
+
 @router.post("/compras/ingest-nf", response_model=IngestaoNotaFiscalResponse)
 async def ingest_nota_fiscal(
     file: UploadFile = File(...),
@@ -767,11 +836,24 @@ def confirmar_compra_ingestao(payload: ConfirmarIngestaoNFIn, db: Session = Depe
 
     forn = None
     if payload.cnpj:
-        clean_cnpj = payload.cnpj.replace(".", "").replace("/", "").replace("-", "").strip()
-        forn = db.query(Fornecedor).filter(Fornecedor.cnpj.like(f"%{clean_cnpj}%")).first()
+        clean_cnpj = "".join(ch for ch in payload.cnpj if ch.isdigit())
+        if clean_cnpj:
+            for cand in db.query(Fornecedor).filter(Fornecedor.cnpj.isnot(None)).all():
+                cand_digits = "".join(ch for ch in (cand.cnpj or "") if ch.isdigit())
+                if cand_digits and cand_digits == clean_cnpj:
+                    forn = cand
+                    break
 
     if not forn:
         forn = db.query(Fornecedor).filter(Fornecedor.nome.ilike(f"%{payload.fornecedor_nome}%")).first()
+
+    if not forn and payload.fornecedor_nome:
+        tokens = [t for t in payload.fornecedor_nome.strip().split() if len(t) >= 4]
+        if tokens:
+            forn = db.query(Fornecedor).filter(Fornecedor.nome.ilike(f"%{tokens[0]}%")).first()
+
+    if forn and payload.cnpj and not forn.cnpj:
+        forn.cnpj = payload.cnpj
 
     if not forn:
         forn = Fornecedor(
@@ -831,6 +913,18 @@ def confirmar_compra_ingestao(payload: ConfirmarIngestaoNFIn, db: Session = Depe
         if dest_proj:
             item_dest_phases.add(dest_proj)
 
+        v_unit_real = float(it.valor_unitario or 0)
+        if v_unit_real <= 0 and float(it.valor_total or 0) > 0:
+            v_unit_real = round(float(it.valor_total) / max(float(it.quantidade or 1), 1.0), 2)
+        elif v_unit_real <= 0 and len(payload.itens) == 1 and float(payload.valor_total or 0) > 0:
+            base_liq = max(
+                0.0,
+                float(payload.valor_total)
+                - float(payload.valor_frete or 0)
+                + float(payload.valor_desconto_geral or 0),
+            )
+            v_unit_real = round(base_liq / max(float(it.quantidade or 1), 1.0), 2)
+
         item_compra = ItemCompra(
             compra_id=nova_compra.id,
             material_id=material.id if material else "mat-gen-01",
@@ -838,7 +932,7 @@ def confirmar_compra_ingestao(payload: ConfirmarIngestaoNFIn, db: Session = Depe
             projeto_id=dest_proj,
             descricao_nf=it.descricao,
             qtd_comprada=it.quantidade,
-            preco_unitario_real=it.valor_unitario,
+            preco_unitario_real=v_unit_real,
         )
         db.add(item_compra)
         itens_registrados_count += 1

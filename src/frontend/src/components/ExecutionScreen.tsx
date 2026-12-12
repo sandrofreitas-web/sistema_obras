@@ -37,6 +37,7 @@ interface ExecutionScreenProps {
   onProjectUpdated: (project: Projeto) => void;
   onOpenSplitModal?: (compra: CompraReal) => void;
   onOpenDevolucaoModal?: (compra: CompraReal, itemCompraId?: string) => void;
+  onChangeItemFase?: (compra: CompraReal, itemCompraId: string, projetoId: string) => Promise<void> | void;
 }
 
 // Helpers de formatação no padrão brasileiro (pt-BR)
@@ -64,6 +65,7 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
   onProjectUpdated,
   onOpenSplitModal,
   onOpenDevolucaoModal,
+  onChangeItemFase,
 }) => {
   const [expandedCompraIds, setExpandedCompraIds] = useState<Record<string, boolean>>({});
   const toggleExpandCompra = (id: string) =>
@@ -537,6 +539,7 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
                       obras={obras.length > 0 ? obras : [project]}
                       colSpan={9}
                       onDevolverItem={onOpenDevolucaoModal}
+                      onChangeItemFase={onChangeItemFase}
                     />
                   )}
                   </React.Fragment>

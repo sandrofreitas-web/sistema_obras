@@ -420,6 +420,37 @@ export const storageService = {
             ambientes,
             compras,
             cenarios,
+            permissaoEdicaoEtapas: proj.permissaoEdicaoEtapas ?? true,
+            servicos:
+              proj.servicos && proj.servicos.length > 0
+                ? proj.servicos
+                : INITIAL_PROJECT_PASTORAL.servicos,
+            pagamentosServicos:
+              proj.pagamentosServicos && proj.pagamentosServicos.length > 0
+                ? proj.pagamentosServicos
+                : INITIAL_PROJECT_PASTORAL.pagamentosServicos,
+          };
+        }
+
+        if (
+          proj.permissaoEdicaoEtapas === undefined ||
+          !proj.servicos ||
+          proj.servicos.length === 0 ||
+          !proj.pagamentosServicos ||
+          proj.pagamentosServicos.length === 0
+        ) {
+          updated = true;
+          return {
+            ...proj,
+            permissaoEdicaoEtapas: proj.permissaoEdicaoEtapas ?? true,
+            servicos:
+              proj.servicos && proj.servicos.length > 0
+                ? proj.servicos
+                : INITIAL_PROJECT_PASTORAL.servicos,
+            pagamentosServicos:
+              proj.pagamentosServicos && proj.pagamentosServicos.length > 0
+                ? proj.pagamentosServicos
+                : INITIAL_PROJECT_PASTORAL.pagamentosServicos,
           };
         }
       }
@@ -438,6 +469,15 @@ export const storageService = {
           responsavelTecnico: proj.responsavelTecnico || initialMatch.responsavelTecnico,
           mestreObra: proj.mestreObra || initialMatch.mestreObra,
           regimeContratacao: proj.regimeContratacao || initialMatch.regimeContratacao,
+          permissaoEdicaoEtapas: proj.permissaoEdicaoEtapas ?? true,
+          servicos:
+            proj.servicos && proj.servicos.length > 0
+              ? proj.servicos
+              : initialMatch.servicos,
+          pagamentosServicos:
+            proj.pagamentosServicos && proj.pagamentosServicos.length > 0
+              ? proj.pagamentosServicos
+              : initialMatch.pagamentosServicos,
         };
       }
       if (proj.id === 'proj-icenv-masculino' && proj.nome.includes('Banheiro Masculino') && initialMatch) {
@@ -451,7 +491,42 @@ export const storageService = {
           areaTotalM2: initialMatch.areaTotalM2,
           status: initialMatch.status,
           ambientes: initialMatch.ambientes,
+          permissaoEdicaoEtapas: proj.permissaoEdicaoEtapas ?? true,
+          servicos:
+            proj.servicos && proj.servicos.length > 0
+              ? proj.servicos
+              : initialMatch.servicos,
+          pagamentosServicos:
+            proj.pagamentosServicos && proj.pagamentosServicos.length > 0
+              ? proj.pagamentosServicos
+              : initialMatch.pagamentosServicos,
         };
+      }
+      if (
+        proj.id === INITIAL_PROJECT_MASCULINO.id &&
+        (proj.permissaoEdicaoEtapas === undefined ||
+          !proj.servicos ||
+          proj.servicos.length === 0 ||
+          !proj.pagamentosServicos ||
+          proj.pagamentosServicos.length === 0)
+      ) {
+        updated = true;
+        return {
+          ...proj,
+          permissaoEdicaoEtapas: proj.permissaoEdicaoEtapas ?? true,
+          servicos:
+            proj.servicos && proj.servicos.length > 0
+              ? proj.servicos
+              : INITIAL_PROJECT_MASCULINO.servicos,
+          pagamentosServicos:
+            proj.pagamentosServicos && proj.pagamentosServicos.length > 0
+              ? proj.pagamentosServicos
+              : INITIAL_PROJECT_MASCULINO.pagamentosServicos,
+        };
+      }
+      if (proj.permissaoEdicaoEtapas === undefined) {
+        updated = true;
+        return { ...proj, permissaoEdicaoEtapas: true };
       }
       return proj;
     });
