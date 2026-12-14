@@ -63,7 +63,7 @@ def registrar_devolucao_compra(
     - Quando `modalidade == 'credito_loja'`, mantém parcelas originais intactas e gera saldo
       em `CreditoFornecedor` para uso como pagamento em novos itens.
     """
-    compra = db.query(Compra).filter_by(id=compra_id).first()
+    compra = db.query(Compra).filter_by(id=compra_id).with_for_update().first()
     if not compra:
         raise HTTPException(status_code=404, detail="Compra original não encontrada.")
 
@@ -255,9 +255,40 @@ def registrar_devolucao_compra(
             )
         )
 
-    # Alocar o documento de devolução especificamente às fases dos itens devolvidos (ou espelhar NF se integral sem lista)
     orig_allocs = db.query(NfAlocacaoFase).filter_by(compra_id=compra.id).all()
-    if fase_devolucao_map:
+    is_split_proporcional = len(orig_allocs) > 1 and any(
+        (al.criterio_split in ("percentual", "valor_manual")) for al in orig_allocs
+    )
+
+    if is_split_proporcional and orig_allocs:
+        # Em NF rateada proporcionalmente (percentual / valor_manual), devolucao_credito espelha sempre o rateio original
+        if any(al.criterio_split == "percentual" and float(al.percentual_alocado or 0) > 0 for al in orig_allocs):
+            soma_p = sum(float(al.percentual_alocado or 0) for al in orig_allocs)
+            allocs_pct = []
+            acc_p = 0.0
+            for idx, al in enumerate(orig_allocs):
+                if idx < len(orig_allocs) - 1:
+                    pct = round((float(al.percentual_alocado or 0) / soma_p) * 100.0, 3) if soma_p > 0 else 0.0
+                    acc_p += pct
+                else:
+                    pct = round(100.0 - acc_p, 3)
+                allocs_pct.append({"projeto_id": al.projeto_id, "percentual_alocado": pct})
+            apply_nf_split(db, dev_doc, "percentual", allocs_pct)
+        else:
+            soma_v = sum(float(al.valor_alocado or 0) for al in orig_allocs)
+            allocs_val = []
+            acc_v = 0.0
+            for idx, al in enumerate(orig_allocs):
+                if idx < len(orig_allocs) - 1:
+                    val_p = round((float(al.valor_alocado or 0) / soma_v) * val_dev, 2) if soma_v > 0 else 0.0
+                    acc_v += val_p
+                else:
+                    val_p = round(val_dev - acc_v, 2)
+                if val_p > 0:
+                    allocs_val.append({"projeto_id": al.projeto_id, "valor_alocado": val_p})
+            if allocs_val:
+                apply_nf_split(db, dev_doc, "unico" if len(allocs_val) == 1 else "valor_manual", allocs_val)
+    elif fase_devolucao_map:
         soma_fases_map = round(sum(fase_devolucao_map.values()), 2)
         if len(fase_devolucao_map) == 1:
             only_pid = next(iter(fase_devolucao_map.keys()))
@@ -377,11 +408,11 @@ def aplicar_credito_em_compra(
     Aplica um crédito em loja disponível em uma compra substituta, abatendo o desembolso
     e recalculando as parcelas da compra destino apenas sobre a diferença complementar.
     """
-    credito = db.query(CreditoFornecedor).filter_by(id=credito_id).first()
+    credito = db.query(CreditoFornecedor).filter_by(id=credito_id).with_for_update().first()
     if not credito:
         raise HTTPException(status_code=404, detail="Crédito de fornecedor não encontrado.")
 
-    compra_dest = db.query(Compra).filter_by(id=compra_destino_id).first()
+    compra_dest = db.query(Compra).filter_by(id=compra_destino_id).with_for_update().first()
     if not compra_dest:
         raise HTTPException(status_code=404, detail="Compra substituta de destino não encontrada.")
 

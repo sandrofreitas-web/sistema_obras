@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
-import { X, Calculator, Plus, Check } from 'lucide-react';
-import { Material, Projeto, ItemProjeto } from '../types';
-import { storageService } from '../services/storageService';
+import { X, Calculator, Check, AlertTriangle } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Material, Projeto } from '../types';
+import { apiService } from '../services/apiService';
+import { invalidatePhaseQueries } from '../hooks/useObraQueries';
 
 interface AddItemToProjectModalProps {
   isOpen: boolean;
   onClose: () => void;
   material: Material | null;
   activeProject: Projeto | null;
-  onProjectUpdated: (project: Projeto) => void;
+  onProjectUpdated?: (project: Projeto) => void;
 }
 
 export const AddItemToProjectModal: React.FC<AddItemToProjectModalProps> = ({
@@ -18,82 +20,72 @@ export const AddItemToProjectModal: React.FC<AddItemToProjectModalProps> = ({
   activeProject,
   onProjectUpdated,
 }) => {
-  if (!isOpen || !material || !activeProject) return null;
+  const queryClient = useQueryClient();
 
-  // Defaults
   const [selectedAmbienteId, setSelectedAmbienteId] = useState<string>(
-    activeProject.ambientes[0]?.id || ''
+    activeProject?.ambientes[0]?.id || ''
   );
   const [selectedCenarioId, setSelectedCenarioId] = useState<string>(
-    activeProject.cenarioAtivoId || activeProject.cenarios[0]?.id || ''
+    activeProject?.cenarioAtivoId || activeProject?.cenarios[0]?.id || ''
   );
 
-  // Perda técnica default: 10% para revestimentos, 5% geral
-  const defaultPerda = material.classe.toLowerCase().includes('revest') ? 10 : 5;
+  const defaultPerda = material?.classe?.toLowerCase().includes('revest') ? 10 : 5;
   const [perdaPercent, setPerdaPercent] = useState<number>(defaultPerda);
 
-  // Suggested quantity based on environment area if unit is m²
-  const selectedAmbiente = activeProject.ambientes.find((a) => a.id === selectedAmbienteId);
+  const selectedAmbiente = activeProject?.ambientes.find((a) => a.id === selectedAmbienteId);
   const defaultQty =
-    material.unidade === 'm²' && selectedAmbiente
+    material?.unidade === 'm²' && selectedAmbiente
       ? selectedAmbiente.areaPisoM2
       : 1;
 
-  const [quantidadeBase, setQuantidadeBase] = useState<number>(defaultQty);
+  const [quantidadeBase, setQuantidadeBase] = useState<number>(defaultQty || 1);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Calculations
-  const quantidadeComPerda = Math.round((quantidadeBase * (1 + perdaPercent / 100)) * 100) / 100;
+  if (!isOpen || !material || !activeProject) return null;
+
+  const effAmbienteId = selectedAmbienteId || activeProject.ambientes[0]?.id || '';
+  const effCenarioId =
+    selectedCenarioId || activeProject.cenarioAtivoId || activeProject.cenarios[0]?.id || '';
+
+  const quantidadeComPerda = Math.round(quantidadeBase * (1 + perdaPercent / 100) * 100) / 100;
   const precoTotal = Math.round(quantidadeComPerda * material.precoAtual * 100) / 100;
 
-  const handleAdd = (e: React.FormEvent) => {
+  const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-
-    const newItem: ItemProjeto = {
-      id: `item-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      ambienteId: selectedAmbienteId,
-      cenarioId: selectedCenarioId,
-      materialId: material.id,
-      materialNome: material.nome,
-      fabricante: material.fabricante,
-      classe: material.classe,
-      categoria: material.categoria,
-      tipo: material.tipo,
-      unidade: material.unidade,
-      quantidadeBase: Number(quantidadeBase),
-      perdaTecnicaPercent: Number(perdaPercent),
-      quantidadeComPerda,
-      precoUnitario: material.precoAtual,
-      precoTotal,
-      lojaReferencia: material.lojaAtual,
-      comprado: false,
-    };
-
-    // Add item to specified scenario
-    const updatedCenarios = activeProject.cenarios.map((cen) => {
-      if (cen.id === selectedCenarioId) {
-        return {
-          ...cen,
-          itens: [...(cen.itens || []), newItem],
-        };
-      }
-      return cen;
-    });
-
-    const updatedProject: Projeto = {
-      ...activeProject,
-      cenarios: updatedCenarios,
-      atualizadoEm: new Date().toISOString(),
-    };
-
-    storageService.saveProject(updatedProject);
-    onProjectUpdated(updatedProject);
-    onClose();
+    setErrorMsg(null);
+    setSaving(true);
+    try {
+      await apiService.createItemProjeto(activeProject.id, {
+        ambiente_id: effAmbienteId || null,
+        material_id: material.id,
+        cenario_id: effCenarioId || null,
+        qtd_necessaria_liquida: Number(quantidadeBase),
+        margem_perda_pct: Number(perdaPercent),
+        preco_unitario_estimado: Number(material.precoAtual || 0),
+        descricao_item: material.nome,
+        fabricante_item: material.fabricante,
+        classe_id: material.classeId ?? null,
+        classe_nome: material.classe,
+        categoria_nome: material.categoria,
+        tipo_nome: material.tipo,
+        unidade: material.unidade,
+        loja_referencia: material.lojaAtual,
+        origem_item: 'orcamento_base',
+      });
+      invalidatePhaseQueries(queryClient, [activeProject.id], activeProject.clienteId);
+      onProjectUpdated?.(activeProject);
+      onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.detail || err?.message || 'Falha ao adicionar item ao orçamento.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
       <div className="bg-slate-900 border border-slate-800 rounded-xl w-full max-w-lg overflow-hidden flex flex-col shadow-xl animate-in fade-in zoom-in-95 duration-200">
-        {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
           <div className="flex items-center gap-2">
             <Calculator className="w-5 h-5 text-amber-400" />
@@ -107,9 +99,14 @@ export const AddItemToProjectModal: React.FC<AddItemToProjectModalProps> = ({
           </button>
         </div>
 
-        {/* Form Body */}
         <form onSubmit={handleAdd} className="p-5 space-y-4">
-          {/* Material summary preview */}
+          {errorMsg && (
+            <div className="bg-rose-950/40 border border-rose-500/40 rounded-lg px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
           <div className="bg-slate-800/60 border border-slate-700/60 rounded-xl p-3 flex items-start gap-3">
             {material.fotoPrincipal && (
               <img
@@ -120,22 +117,21 @@ export const AddItemToProjectModal: React.FC<AddItemToProjectModalProps> = ({
             )}
             <div className="min-w-0">
               <span className="text-[10px] text-amber-400 uppercase font-bold tracking-wider">
-                {material.fabricante}
+                {material.fabricante} · {material.classe}
               </span>
-              <h4 className="text-xs font-bold text-white truncate">{material.modelo}</h4>
+              <h4 className="text-xs font-bold text-white truncate">{material.nome}</h4>
               <p className="text-xs font-semibold text-emerald-400 mt-0.5">
                 R$ {material.precoAtual.toFixed(2)} / {material.unidade}
               </p>
             </div>
           </div>
 
-          {/* Select Environment (Ambiente) */}
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1">
               Ambiente do Projeto *
             </label>
             <select
-              value={selectedAmbienteId}
+              value={effAmbienteId}
               onChange={(e) => {
                 const ambId = e.target.value;
                 setSelectedAmbienteId(ambId);
@@ -154,7 +150,6 @@ export const AddItemToProjectModal: React.FC<AddItemToProjectModalProps> = ({
             </select>
           </div>
 
-          {/* Quantity and Technical Waste (% Perda) */}
           <div className="grid grid-cols-2 gap-3 bg-slate-800/40 p-3 rounded-xl border border-slate-700/60">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
@@ -192,7 +187,6 @@ export const AddItemToProjectModal: React.FC<AddItemToProjectModalProps> = ({
             </div>
           </div>
 
-          {/* Live Calculation summary */}
           <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 text-xs space-y-1">
             <div className="flex justify-between text-slate-300">
               <span>Total com margem de perda (+{perdaPercent}%):</span>
@@ -206,7 +200,6 @@ export const AddItemToProjectModal: React.FC<AddItemToProjectModalProps> = ({
             </div>
           </div>
 
-          {/* Submit */}
           <div className="pt-2 flex justify-end gap-3">
             <button
               type="button"
@@ -217,10 +210,11 @@ export const AddItemToProjectModal: React.FC<AddItemToProjectModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs shadow-lg active:scale-95 transition-all flex items-center gap-2"
+              disabled={saving}
+              className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs shadow-lg active:scale-95 transition-all flex items-center gap-2 disabled:opacity-50"
             >
               <Check className="w-4 h-4" />
-              Confirmar e Adicionar
+              {saving ? 'Salvando...' : 'Confirmar e Adicionar'}
             </button>
           </div>
         </form>

@@ -22,8 +22,11 @@ import {
   Unlock,
   Sparkles,
   Check,
+  FileDown,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
-import { Projeto, CompraReal, EtapaObra } from '../types';
+import { Cliente, Projeto, CompraReal, EtapaObra, ConciliacaoFaseResponse } from '../types';
 import { PaymentConditionControl } from './PaymentConditionControl';
 import { NfItensExpandPanel } from './NfItensExpandPanel';
 import {
@@ -33,6 +36,7 @@ import {
   getCompraDesembolsoLiquido,
 } from '../utils/paymentSchedule';
 import { apiService } from '../services/apiService';
+import { useRelatorioExecutivo } from '../hooks/useObraQueries';
 import {
   STAGE_TEMPLATES,
   StageTemplateKey,
@@ -45,7 +49,9 @@ import {
 
 interface ExecutiveDashboardScreenProps {
   project: Projeto | null;
+  activeCliente?: Cliente | null;
   obras?: Projeto[];
+  conciliacaoData?: ConciliacaoFaseResponse | null;
   editModeEnabled?: boolean;
   onOpenPrintBudget: () => void;
   onNavigateTab: (tabId: any) => void;
@@ -53,6 +59,7 @@ interface ExecutiveDashboardScreenProps {
   onOpenSplitModal?: (compra: CompraReal) => void;
   onOpenDevolucaoModal?: (compra: CompraReal, itemCompraId?: string) => void;
   onChangeItemFase?: (compra: CompraReal, itemCompraId: string, projetoId: string) => Promise<void> | void;
+  onConciliacaoChanged?: () => void;
 }
 
 const formatBRL = (val: number) =>
@@ -67,14 +74,18 @@ const formatDateBR = (iso?: string) => {
 
 export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> = ({
   project,
+  activeCliente,
   obras = [],
+  conciliacaoData = null,
   editModeEnabled = true,
   onNavigateTab,
   onProjectUpdated,
   onOpenSplitModal,
   onOpenDevolucaoModal,
   onChangeItemFase,
+  onConciliacaoChanged,
 }) => {
+  const conciliacao = conciliacaoData;
   const [expandedCompraIds, setExpandedCompraIds] = useState<Record<string, boolean>>({});
   const toggleExpandCompra = (id: string) =>
     setExpandedCompraIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -84,51 +95,75 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
   const [newStageInicio, setNewStageInicio] = useState('');
   const [newStageFim, setNewStageFim] = useState('');
 
-  const [moData, setMoData] = useState<{
-    resumo: { total_contratado: number; total_pago: number; total_programado: number; saldo_restante: number };
-    contratos: Array<{ id: string; escopo_etapa: string; valor_contratado: number; codigo_obra?: string | null; status: string }>;
-    pagamentos: Array<{ id: string; data_pagamento: string; valor_pago: number; status: string; observacoes?: string | null }>;
-  } | null>(null);
+  // Escopo do Relatório Executivo Unificado & Exportação PDF
+  const clientObras = useMemo(
+    () => (obras && obras.length > 0 ? obras : project ? [project] : []),
+    [obras, project]
+  );
+  const [selectedPhaseIds, setSelectedPhaseIds] = useState<string[]>(() =>
+    project?.id ? [project.id] : []
+  );
+  const [relatorioVisao, setRelatorioVisao] = useState<'executiva' | 'analitica'>('executiva');
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   useEffect(() => {
-    const cliId = project?.clienteId;
-    if (!cliId) {
-      setMoData(null);
-      return;
+    if (project?.id) {
+      setSelectedPhaseIds([project.id]);
+    } else {
+      setSelectedPhaseIds([]);
     }
-    void apiService.getMaoDeObraCliente(cliId).then((res) => {
-      if (res) {
-        setMoData(res);
-      } else if (cliId === 'cli-icenv') {
-        setMoData({
-          resumo: {
-            total_contratado: 36400,
-            total_pago: 23000,
-            total_programado: 13400,
-            saldo_restante: 13400,
-          },
-          contratos: [
-            { id: 'mo-pastoral-wagner', codigo_obra: 'OBRA-01', escopo_etapa: 'Banheiro Casa Pastoral', valor_contratado: 17000, status: 'Concluído' },
-            { id: 'mo-masculino-wagner', codigo_obra: 'OBRA-02', escopo_etapa: 'Banheiro Feminino', valor_contratado: 15500, status: 'Em Andamento' },
-            { id: 'mo-extras-wagner', codigo_obra: 'OBRA-02', escopo_etapa: 'Extras (Pintura Lateral, retirada das paredes, manutenção dos telhados e rufos)', valor_contratado: 3900, status: 'Em Andamento' },
-          ],
-          pagamentos: [
-            { id: 'pag-wagner-20261023', data_pagamento: '2026-10-23', valor_pago: 8000, status: 'Pago', observacoes: '1ª Parcela Wagner' },
-            { id: 'pag-wagner-20261106', data_pagamento: '2026-11-06', valor_pago: 7000, status: 'Pago', observacoes: '2ª Parcela Wagner' },
-            { id: 'pag-wagner-20261121', data_pagamento: '2026-11-21', valor_pago: 8000, status: 'Pago', observacoes: '3ª Parcela Wagner' },
-            { id: 'pag-wagner-20261212', data_pagamento: '2026-12-12', valor_pago: 13400, status: 'Programado', observacoes: '4ª Parcela Final Wagner (saldo + extras)' },
-          ],
-        });
+    setPdfError(null);
+  }, [project?.id]);
+
+  const resolvedClienteId = activeCliente?.id || project?.clienteId || null;
+  const relatorioQuery = useRelatorioExecutivo({
+    clienteId: resolvedClienteId,
+    projetoIds: selectedPhaseIds,
+    visao: relatorioVisao,
+    enabled: selectedPhaseIds.length > 0,
+  });
+
+  const togglePhaseInReport = (pid: string) => {
+    setSelectedPhaseIds((prev) => {
+      if (prev.includes(pid)) {
+        if (prev.length === 1) return prev; // manter ao menos 1 fase selecionada
+        return prev.filter((x) => x !== pid);
       }
+      return [...prev, pid];
     });
-  }, [project?.clienteId]);
+  };
+
+  const handleDownloadPdf = async () => {
+    if (selectedPhaseIds.length === 0) return;
+    setPdfError(null);
+    setDownloadingPdf(true);
+    try {
+      await apiService.downloadRelatorioExecutivoPdf({
+        clienteId: resolvedClienteId,
+        projetoIds: selectedPhaseIds,
+        visao: relatorioVisao,
+      });
+    } catch (err: any) {
+      setPdfError(err?.detail || err?.message || 'Falha ao gerar o relatório PDF.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
   // Lista de compras reais isolada por obra ativa
   const comprasReaisCompletas: CompraReal[] = useMemo(() => {
     return project?.compras || [];
   }, [project]);
 
-  // Valores consolidados da obra ativa
-  const maoObraContratada = project?.orcamentoMaoObra || 0;
+  // Valores consolidados da obra ativa (prioriza soma rateada real dos serviços da fase quando carregados)
+  const servicosDaFase = useMemo(
+    () => (project?.servicos || []).filter((s) => s.status !== 'cancelado'),
+    [project?.servicos]
+  );
+  const maoObraContratada =
+    servicosDaFase.length > 0
+      ? servicosDaFase.reduce((acc, s) => acc + (s.valorContratado || 0), 0)
+      : project?.orcamentoMaoObra || 0;
   const totalRealizado = useMemo(
     () => comprasReaisCompletas.reduce((acc, c) => acc + getCompraSignedValue(c), 0),
     [comprasReaisCompletas]
@@ -325,9 +360,199 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition-all active:scale-95"
           >
             <Receipt className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span>Gerenciar Compras & NFs</span>
+            <span>Gerenciar Compras &amp; NFs</span>
           </button>
         </div>
+      </div>
+
+      {/* Painel Unificado: Relatório Executivo JSON + Exportação PDF A4 (ReportLab) */}
+      <div className="bg-[#0b0f19] border border-amber-400/30 rounded-2xl p-5 sm:p-6 shadow-lg space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <FileDown className="w-5 h-5 text-amber-400" />
+                <span>Exportar Relatório Executivo (PDF)</span>
+              </h2>
+              {relatorioQuery.data && (
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                    relatorioQuery.data.cabecalho.status_relatorio === 'FECHAMENTO'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  }`}
+                >
+                  {relatorioQuery.data.cabecalho.status_relatorio}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Consolidação oficial PostgreSQL (Previsto × Realizado, Serviços, NFs e Pendências/Créditos) sem bloqueio para acompanhamento.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Alternância Executiva / Analítica */}
+            <div className="inline-flex bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
+              <button
+                type="button"
+                onClick={() => setRelatorioVisao('executiva')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition-colors ${
+                  relatorioVisao === 'executiva'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Visão Executiva
+              </button>
+              <button
+                type="button"
+                onClick={() => setRelatorioVisao('analitica')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition-colors ${
+                  relatorioVisao === 'analitica'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Visão Analítica Completa
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={downloadingPdf || selectedPhaseIds.length === 0}
+              onClick={() => void handleDownloadPdf()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow-md active:scale-95 transition-all disabled:opacity-50"
+            >
+              <FileDown className="w-4 h-4 stroke-[2.5]" />
+              <span>{downloadingPdf ? 'Gerando PDF...' : 'Baixar PDF A4'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Seleção livre de fases */}
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/80">
+          <span className="text-[11px] font-mono text-slate-400 mr-1">Fases no escopo:</span>
+          {clientObras.map((ob) => {
+            const checked = selectedPhaseIds.includes(ob.id);
+            return (
+              <label
+                key={ob.id}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition-colors ${
+                  checked
+                    ? 'bg-amber-400/15 border-amber-400/50 text-amber-200 font-semibold'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => togglePhaseInReport(ob.id)}
+                  className="rounded border-slate-700 bg-slate-900 text-amber-400"
+                />
+                <span className="font-mono text-[10px]">
+                  {ob.codigoObra ? `[${ob.codigoObra}]` : ''}
+                </span>
+                <span className="truncate max-w-[200px]">{ob.nome}</span>
+              </label>
+            );
+          })}
+
+          {clientObras.length > 1 && (
+            <div className="flex items-center gap-1.5 ml-auto">
+              {project?.id && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedPhaseIds([project.id])}
+                  className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-300"
+                >
+                  Somente fase atual
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedPhaseIds(clientObras.map((o) => o.id))}
+                className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-mono text-amber-300"
+              >
+                Todas as fases ({clientObras.length})
+              </button>
+            </div>
+          )}
+        </div>
+
+        {(relatorioQuery.isError || pdfError) && (
+          <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+              {pdfError ||
+                (relatorioQuery.error as any)?.detail ||
+                (relatorioQuery.error as any)?.message ||
+                'Erro ao consultar consolidado executivo.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setPdfError(null);
+                void relatorioQuery.refetch();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-400 text-slate-950 font-bold text-[11px]"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Tentar novamente
+            </button>
+          </div>
+        )}
+
+        {relatorioQuery.data && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+              <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                Materiais Realizado
+              </span>
+              <span className="text-sm font-mono font-black text-amber-400 tabular-nums">
+                R$ {formatBRL(relatorioQuery.data.sumario_executivo.materiais_realizado_liquido)}
+              </span>
+              <span className="text-[10px] text-slate-500 block font-mono">
+                Teto: R$ {formatBRL(relatorioQuery.data.sumario_executivo.materiais_orcado_teto)}
+              </span>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+              <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                Serviços Contratado / Pago
+              </span>
+              <span className="text-sm font-mono font-black text-emerald-400 tabular-nums">
+                R$ {formatBRL(relatorioQuery.data.sumario_executivo.servicos_contratado)}
+              </span>
+              <span className="text-[10px] text-slate-500 block font-mono">
+                Pago: R$ {formatBRL(relatorioQuery.data.sumario_executivo.servicos_pago)}
+              </span>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+              <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                Total Comprometido
+              </span>
+              <span className="text-sm font-mono font-black text-white tabular-nums">
+                R$ {formatBRL(relatorioQuery.data.sumario_executivo.total_realizado_comprometido)}
+              </span>
+              <span className="text-[10px] text-slate-500 block font-mono">
+                Orçado: R$ {formatBRL(relatorioQuery.data.sumario_executivo.total_orcado_global)}
+              </span>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+              <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                Pendências / Créditos
+              </span>
+              <span className="text-xs font-mono font-bold text-sky-300 tabular-nums block">
+                {relatorioQuery.data.pendencias_e_ressalvas.itens_avulsos_sem_wbs.count} avulso(s) ·{' '}
+                {relatorioQuery.data.notas_fiscais.length} NF(s)
+              </span>
+              <span className="text-[10px] text-slate-500 block font-mono">
+                Créditos loja: R${' '}
+                {formatBRL(relatorioQuery.data.pendencias_e_ressalvas.creditos_loja_cliente.saldo_total)}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Grid de KPIs Executivos Físico-Financeiros (Comprometido = Realizado, Mão de Obra, Avanço Físico) */}
@@ -789,6 +1014,29 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
                 <span className="text-slate-400 font-sans font-semibold">Total Geral (MO + Realizado)</span>
                 <span className="font-black text-white tabular-nums">R$ {formatBRL(custoComposto)}</span>
               </div>
+
+              {conciliacao && (
+                <div className="pt-2 border-t border-slate-800/60 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-400 font-sans">
+                    Conciliação WBS × NFs:{' '}
+                    <strong className="text-sky-300 font-mono">
+                      {conciliacao.resumo.cobertura_vinculo_valor_pct.toFixed(0)}%
+                    </strong>
+                    {conciliacao.resumo.itens_compra_pendentes_count > 0 && (
+                      <span className="text-amber-300 font-mono">
+                        {' '}({conciliacao.resumo.itens_compra_pendentes_count} pend.)
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('orcamento')}
+                    className="text-[11px] font-mono font-bold text-amber-400 hover:underline"
+                  >
+                    Abrir →
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -983,6 +1231,7 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
                         colSpan={7}
                         onDevolverItem={onOpenDevolucaoModal}
                         onChangeItemFase={onChangeItemFase}
+                        onConciliacaoChanged={onConciliacaoChanged}
                       />
                     )}
                     </React.Fragment>
@@ -1081,49 +1330,39 @@ export const ExecutiveDashboardScreen: React.FC<ExecutiveDashboardScreenProps> =
           </div>
         )}
       </div>
-      {/* Mão de Obra / Serviços da Fase */}
+      {/* Mão de Obra / Serviços da Fase Ativa (isolado ao escopo do projeto selecionado) */}
       {(() => {
-        const allClientObras = obras && obras.length > 0 ? obras : project ? [project] : [];
-        const localServicos = allClientObras.flatMap((o) =>
-          (o.servicos || [])
-            .filter((s) => s.status !== 'cancelado')
-            .map((s) => ({
-              id: s.id,
-              codigo_obra: o.codigoObra || null,
-              escopo_etapa: s.titulo || s.escopoDetalhado,
-              valor_contratado: s.valorContratado || 0,
-            }))
-        );
-        const localPagamentos = allClientObras
-          .flatMap((o) =>
-            (o.pagamentosServicos || []).map((p) => ({
-              id: p.id,
-              data_pagamento: p.dataPagamento,
-              status: p.status === 'pago' ? 'Pago' : p.status === 'programado' ? 'Programado' : 'Pendente',
-              observacoes: p.observacoes || p.descricaoParcela,
-              valor_pago: p.valor || 0,
-            }))
-          )
-          .sort((a, b) => a.data_pagamento.localeCompare(b.data_pagamento));
+        const localServicos = project
+          ? (project.servicos || [])
+              .filter((s) => s.status !== 'cancelado')
+              .map((s) => ({
+                id: `${project.id}::${s.id}`,
+                codigo_obra: project.codigoObra || null,
+                escopo_etapa: `${s.titulo || s.escopoDetalhado}${s.isSplit && s.percentualAlocado ? ` (${s.percentualAlocado.toFixed(0)}%)` : ''}`,
+                valor_contratado: s.valorContratado || 0,
+              }))
+          : [];
+        const localPagamentos = project
+          ? (project.pagamentosServicos || [])
+              .map((p) => ({
+                id: `${project.id}::${p.id}`,
+                data_pagamento: p.dataPagamento,
+                status: p.status === 'pago' ? 'Pago' : p.status === 'programado' ? 'Programado' : 'Pendente',
+                observacoes: p.observacoes || p.descricaoParcela,
+                valor_pago: p.valor || 0,
+              }))
+              .sort((a, b) => a.data_pagamento.localeCompare(b.data_pagamento))
+          : [];
 
-        const contratosList = localServicos.length > 0 ? localServicos : moData?.contratos || [];
-        const pagamentosList = localPagamentos.length > 0 ? localPagamentos : moData?.pagamentos || [];
-        const totalCont =
-          localServicos.length > 0
-            ? localServicos.reduce((acc, c) => acc + c.valor_contratado, 0)
-            : moData?.resumo.total_contratado || 0;
-        const totalPg =
-          localPagamentos.length > 0
-            ? localPagamentos
-                .filter((p) => p.status === 'Pago')
-                .reduce((acc, p) => acc + p.valor_pago, 0)
-            : moData?.resumo.total_pago || 0;
-        const totalProg =
-          localPagamentos.length > 0
-            ? localPagamentos
-                .filter((p) => p.status !== 'Pago')
-                .reduce((acc, p) => acc + p.valor_pago, 0)
-            : moData?.resumo.total_programado || 0;
+        const contratosList = localServicos;
+        const pagamentosList = localPagamentos;
+        const totalCont = localServicos.reduce((acc, c) => acc + c.valor_contratado, 0);
+        const totalPg = localPagamentos
+          .filter((p) => p.status === 'Pago')
+          .reduce((acc, p) => acc + p.valor_pago, 0);
+        const totalProg = localPagamentos
+          .filter((p) => p.status !== 'Pago')
+          .reduce((acc, p) => acc + p.valor_pago, 0);
 
         if (contratosList.length === 0 && pagamentosList.length === 0) return null;
 

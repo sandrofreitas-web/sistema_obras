@@ -68,7 +68,10 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = ({
       (obra.orcamentoMaoObra || 0) + (obra.orcamentoMateriais || 0) > 0
         ? (obra.orcamentoMaoObra || 0) + (obra.orcamentoMateriais || 0)
         : obra.orcamentoTeto || 0;
-    const realizado = (obra.compras || []).reduce((acc, c) => acc + getCompraSignedValue(c), 0);
+    const realizado =
+      obra.totalComprasValor !== undefined
+        ? obra.totalComprasValor
+        : (obra.compras || []).reduce((acc, c) => acc + getCompraSignedValue(c), 0);
     const avanco = calcAvancoFisicoObra(obra.etapas).percentual;
     const pctGasto = teto > 0 ? Math.min(100, Math.round((realizado / teto) * 100)) : 0;
     return { teto, realizado, saldo: teto - realizado, avanco, pctGasto };

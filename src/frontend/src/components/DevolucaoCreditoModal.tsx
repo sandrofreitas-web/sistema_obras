@@ -205,7 +205,7 @@ export const DevolucaoCreditoModal: React.FC<DevolucaoCreditoModalProps> = ({
       });
       onClose();
     } catch (err: any) {
-      setError(err?.message || 'Erro ao registrar devolução.');
+      setError(err?.detail || err?.message || 'Erro ao registrar devolução.');
     } finally {
       setSubmitting(false);
     }

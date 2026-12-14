@@ -9,6 +9,8 @@ from app.api.endpoints.financeiro import router as financeiro_router
 from app.api.endpoints.ia import router as ia_router
 from app.api.endpoints.webhooks import router as webhooks_router
 from app.api.endpoints.impressoes import router as impressoes_router
+from app.api.endpoints.relatorios import router as relatorios_router
+from app.api.endpoints.servicos import router as servicos_router
 
 api_router = APIRouter()
 
@@ -43,4 +45,9 @@ api_router.include_router(webhooks_router, prefix="/webhooks", tags=["Webhooks &
 
 api_router.include_router(impressoes_router, tags=["Impressões & Balcão A4"])
 api_router.include_router(impressoes_router, prefix="/impressoes", tags=["Impressões & Balcão A4"])
+
+api_router.include_router(relatorios_router, tags=["Relatórios Executivos & PDF"])
+
+api_router.include_router(servicos_router, tags=["Gestão de Serviços & Rateio"])
+api_router.include_router(servicos_router, prefix="/servicos", tags=["Gestão de Serviços & Rateio"])
 

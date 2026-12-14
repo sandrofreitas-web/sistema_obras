@@ -21,7 +21,7 @@ router = APIRouter()
 def gerar_lista_compras_impressao(
     projeto_id: Optional[str] = None,
     fornecedor_nome: Optional[str] = None,
-    formato: str = Query("json", regex="^(json|html)$"),
+    formato: str = Query("json", pattern="^(json|html)$"),
     db: Session = Depends(get_db),
 ):
     """

@@ -85,12 +85,17 @@ def run_seeds(db: Session):
             logger.info("Seed de Fornecedores aplicado com sucesso.")
 
     # 3. Seed de Taxonomia de Materiais
+    from app.services.taxonomia_service import ensure_taxonomia_canonica, resolve_classe
+    ensure_taxonomia_canonica(db)
+    db.commit()
+
     taxonomia_path = os.path.join(data_dir, "seed_taxonomia.json")
     if os.path.exists(taxonomia_path):
         with open(taxonomia_path, "r", encoding="utf-8-sig") as f:
             taxonomia_data = json.load(f)
             for classe_item in taxonomia_data:
-                classe_nome = classe_item["classe"]
+                classe_obj = resolve_classe(db, classe_nome=classe_item["classe"], fallback_diversos=True)
+                classe_nome = classe_obj.nome if classe_obj else classe_item["classe"]
                 for subitem in classe_item["itens"]:
                     tipo_nome = subitem["tipo"]
                     existente = (
@@ -100,6 +105,7 @@ def run_seeds(db: Session):
                     )
                     if not existente:
                         nova_cat = Categoria(
+                            classe_id=classe_obj.id if classe_obj else None,
                             classe=classe_nome,
                             tipo=tipo_nome,
                             unidade_padrao=subitem.get("unidade_padrao", "un"),

@@ -1,22 +1,20 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Store,
-  MapPin,
   Phone,
   Search,
-  Filter,
   TrendingUp,
-  FileText,
-  Printer,
-  ExternalLink,
-  Plus,
   CheckCircle2,
   ShieldCheck,
   Building,
-  Truck,
-  Layers,
+  Plus,
+  X,
+  AlertTriangle,
 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Loja, Projeto } from '../types';
+import { apiService } from '../services/apiService';
+import { obraQueryKeys } from '../hooks/useObraQueries';
 
 interface SuppliersScreenProps {
   lojas: Loja[];
@@ -29,184 +27,104 @@ export const SuppliersScreen: React.FC<SuppliersScreenProps> = ({
   project,
   onNavigateTab,
 }) => {
+  const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('todos');
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [nome, setNome] = useState('');
+  const [tipoParceiro, setTipoParceiro] = useState('Home Center');
+  const [especialidade, setEspecialidade] = useState('');
+  const [telefone, setTelefone] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Base rica de fornecedores oficiais homologados no ecossistema ICENV
   const fornecedoresCompletos = useMemo(() => {
-    const baseHomologada: (Loja & { especialidade: string; tipoParceiro: string; status: string; historico2024: number; volume2026: number; comprasCount: number })[] = [
-      {
-        id: 'loja-jer-deposito',
-        nome: 'JER Depósito de Mat. Construção',
-        rede: 'JER',
-        tipoParceiro: 'Depósito de Bairro',
-        especialidade: 'Cimento, areia, brita, blocos, argamassa e insumos brutos de pronta entrega',
-        endereco: 'Rua Principal do Bairro, 150',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 5562-1200',
-        status: 'Homologado',
-        historico2024: 3479.25,
-        volume2026: 0.00,
-        comprasCount: 0,
-      },
-      {
-        id: 'loja-telhanorte-marginal',
-        nome: 'Telhanorte Marginal Tietê',
-        rede: 'Telhanorte',
-        tipoParceiro: 'Home Center',
-        especialidade: 'Porcelanatos Eliane 90x90, louças Celite/Deca, hidráulica Tigre, metais Docol Nova Logg e tintas',
-        endereco: 'Av. Pres. Castelo Branco, 6201 - Água Branca',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 3404-4000',
-        status: 'Homologado',
-        historico2024: 5808.48,
-        volume2026: 10761.79, // 3.261,79 + 6.636,46 + 863,54
-        comprasCount: 3,
-      },
-      {
-        id: 'loja-sodimac-tiete',
-        nome: 'Sodimac Dicico Tietê',
-        rede: 'Sodimac',
-        tipoParceiro: 'Home Center',
-        especialidade: 'Esquadrias, janelas venezianas CRV 6 folhas, portas e acabamentos gerais',
-        endereco: 'Av. Pres. Castelo Branco, 4800 - Marginal Tietê',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 3616-5000',
-        status: 'Homologado',
-        historico2024: 0.00,
-        volume2026: 4264.41,
-        comprasCount: 1,
-      },
-      {
-        id: 'loja-zumkeller-mandaqui',
-        nome: 'Depósito Zumkeller',
-        rede: 'Zumkeller',
-        tipoParceiro: 'Depósito & Caçambas',
-        especialidade: 'Demolição, tubulações de PVC Krona, brita, cimento e caçambas de descarte',
-        endereco: 'Avenida Zumkeller, 308 - Mandaqui',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 2231-1415',
-        status: 'Homologado',
-        historico2024: 0.00,
-        volume2026: 4953.32, // 4.195,95 + 46,45 + 710,92
-        comprasCount: 3,
-      },
-      {
-        id: 'loja-longametragem-ferragens',
-        nome: 'Longametragem Ferragens LTDA',
-        rede: 'Longametragem',
-        tipoParceiro: 'Ferragens & Fixação',
-        especialidade: 'Canaletas baianas, vigas de respaldo, parafusos, buchas e ferragens estruturais',
-        endereco: 'Av. Santa Inês, 780 - Mandaqui',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 2232-9080',
-        status: 'Homologado',
-        historico2024: 0.00,
-        volume2026: 52.80,
-        comprasCount: 1,
-      },
-      {
-        id: 'loja-leroy-interlagos',
-        nome: 'Leroy Merlin Interlagos',
-        rede: 'Leroy Merlin',
-        tipoParceiro: 'Home Center',
-        especialidade: 'Ralos sifonados, registros Deca, chuveiros, plafons LED, torneiras elétricas e tintas',
-        endereco: 'Av. Interlagos, 2255 - Interlagos',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 4007-1380',
-        status: 'Homologado',
-        historico2024: 1996.40,
-        volume2026: 0.00,
-        comprasCount: 0,
-      },
-      {
-        id: 'loja-hiper-pedras',
-        nome: 'Hiper Pedras',
-        rede: 'Marmoraria',
-        tipoParceiro: 'Marmoraria Especializada',
-        especialidade: 'Soleiras, peitoris, divisórias de boxes e bancadas em granito cinza corumbá polido',
-        endereco: 'Rua das Pedras, 120 - Zona Sul',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 5562-8899',
-        status: 'Homologado',
-        historico2024: 1151.46,
-        volume2026: 0.00,
-        comprasCount: 0,
-      },
-      {
-        id: 'loja-gesso-mandaqui',
-        nome: 'Gesso Mandaqui',
-        rede: 'Gesso e Drywall',
-        tipoParceiro: 'Forros e Drywall',
-        especialidade: 'Placas drywall RU resistentes à umidade, perfis metálicos, cantoneiras e forros',
-        endereco: 'Av. Direitos Humanos, 400 - Mandaqui',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 2231-5500',
-        status: 'Homologado',
-        historico2024: 100.00,
-        volume2026: 0.00,
-        comprasCount: 0,
-      },
-      {
-        id: 'loja-andra-eletrica',
-        nome: 'ANDRA Materiais Elétricos',
-        rede: 'ANDRA',
-        tipoParceiro: 'Distribuidora Elétrica',
-        especialidade: 'Cabos flexíveis 750V, quadros de distribuição, disjuntores DIN e eletrodutos',
-        endereco: 'Rua Santa Efigênia, 500 - Centro',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 3352-1000',
-        status: 'Homologado',
-        historico2024: 249.65,
-        volume2026: 0.00,
-        comprasCount: 0,
-      },
-      {
-        id: 'loja-serralheria-parceira',
-        nome: 'Serralheria Parceira',
-        rede: 'Serralheria',
-        tipoParceiro: 'Esquadrias & Vidros',
-        especialidade: 'Janelas de vidro temperado, caixilhos de alumínio e ferragens sob medida',
-        endereco: 'Rua das Esquadrias, 45 - Zona Norte',
-        cidade: 'São Paulo - SP',
-        telefone: '(11) 2234-7700',
-        status: 'Homologado',
-        historico2024: 3680.00,
-        volume2026: 0.00,
-        comprasCount: 0,
-      },
-    ];
+    const activeCompras = project?.compras || [];
+    return (lojas || []).map((f) => {
+      const matchedCompras = activeCompras.filter(
+        (c) =>
+          (c.fornecedorLoja || '').trim().toLowerCase() === f.nome.trim().toLowerCase() &&
+          c.tipoDocumento !== 'devolucao_credito'
+      );
+      const volumeFaseAtiva = matchedCompras.reduce(
+        (acc, c) => acc + Number(c.valorAlocado ?? c.valorTotal ?? 0),
+        0
+      );
+      return {
+        ...f,
+        tipoParceiro: f.tipoParceiro || 'Fornecedor Geral',
+        especialidade: f.especialidade || 'Sem especialidade cadastrada',
+        status: f.status || 'Homologado',
+        historico2024: Number(f.historico2024 || 0),
+        volumeFaseAtiva,
+        comprasCountFaseAtiva: matchedCompras.length,
+      };
+    });
+  }, [lojas, project?.compras]);
 
-    return baseHomologada;
-  }, []);
+  const tiposOptions = useMemo(() => {
+    const set = new Set<string>();
+    fornecedoresCompletos.forEach((f) => set.add(f.tipoParceiro));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [fornecedoresCompletos]);
 
-  // Filtros de busca e categoria
   const fornecedoresFiltrados = useMemo(() => {
+    const q = searchTerm.toLowerCase().trim();
     return fornecedoresCompletos.filter((f) => {
       const matchSearch =
-        f.nome.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        f.especialidade.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (f.endereco || '').toLowerCase().includes(searchTerm.toLowerCase());
+        !q ||
+        f.nome.toLowerCase().includes(q) ||
+        f.especialidade.toLowerCase().includes(q) ||
+        (f.tipoParceiro || '').toLowerCase().includes(q);
 
       const matchCat =
         selectedCategory === 'todos' ||
-        f.tipoParceiro.toLowerCase().includes(selectedCategory.toLowerCase());
+        f.tipoParceiro.toLowerCase() === selectedCategory.toLowerCase();
 
       return matchSearch && matchCat;
     });
   }, [fornecedoresCompletos, searchTerm, selectedCategory]);
 
-  const totalHistorico2024 = fornecedoresCompletos.reduce((acc, f) => acc + f.historico2024, 0);
-  const totalVolume2026 = fornecedoresCompletos.reduce((acc, f) => acc + f.volume2026, 0);
+  const totalHistorico2024 = fornecedoresCompletos.reduce(
+    (acc, f) => acc + f.historico2024,
+    0
+  );
+  const totalVolumeFaseAtiva = fornecedoresCompletos.reduce(
+    (acc, f) => acc + f.volumeFaseAtiva,
+    0
+  );
+
+  const handleCreateFornecedor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (!nome.trim()) return;
+    setSaving(true);
+    try {
+      await apiService.createFornecedor({
+        nome: nome.trim(),
+        tipo_parceiro: tipoParceiro.trim() || 'Fornecedor',
+        especialidade: especialidade.trim() || undefined,
+        telefone_contato: telefone.trim() || undefined,
+      });
+      await queryClient.invalidateQueries({ queryKey: obraQueryKeys.fornecedores() });
+      setNome('');
+      setEspecialidade('');
+      setTelefone('');
+      setShowAddForm(false);
+    } catch (err: any) {
+      setErrorMsg(err?.detail || err?.message || 'Erro ao cadastrar fornecedor.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16">
-      {/* Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 mb-1.5">
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-400/10 text-amber-400 border border-amber-400/20">
-              Rede Credenciada ICENV
+              Rede Credenciada · PostgreSQL
             </span>
             <span className="text-xs text-slate-400 font-mono">
               Base Unificada de Fornecedores
@@ -214,70 +132,137 @@ export const SuppliersScreen: React.FC<SuppliersScreenProps> = ({
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100 tracking-tight flex items-center gap-2.5">
             <Store className="w-6 h-6 text-amber-400" />
-            <span>Lojas & Fornecedores Homologados</span>
+            <span>Lojas &amp; Fornecedores</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Rede de parceiros comerciais homologados com histórico consolidado de compras reais da obra.
+            Cadastro real de parceiros comerciais consultado diretamente do banco de dados.
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setErrorMsg(null);
+            setShowAddForm((v) => !v);
+          }}
+          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs self-start md:self-auto"
+        >
+          <Plus className="w-4 h-4 stroke-[2.5]" />
+          <span>Novo Fornecedor</span>
+        </button>
       </div>
 
-      {/* KPI Cards de Suprimentos */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {errorMsg && (
+        <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-3 flex items-center justify-between text-xs text-rose-200">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400" />
+            {errorMsg}
+          </span>
+          <button type="button" onClick={() => setErrorMsg(null)}>
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {showAddForm && (
+        <form
+          onSubmit={handleCreateFornecedor}
+          className="bg-slate-900 border border-amber-500/30 rounded-2xl p-4 space-y-3"
+        >
+          <h3 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+            Cadastrar Novo Fornecedor / Loja
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <input
+              type="text"
+              required
+              value={nome}
+              onChange={(e) => setNome(e.target.value)}
+              placeholder="Nome / Razão Social *"
+              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+            />
+            <input
+              type="text"
+              value={tipoParceiro}
+              onChange={(e) => setTipoParceiro(e.target.value)}
+              placeholder="Tipo (Home Center, Depósito...)"
+              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+            />
+            <input
+              type="text"
+              value={telefone}
+              onChange={(e) => setTelefone(e.target.value)}
+              placeholder="Telefone / WhatsApp"
+              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+            />
+            <input
+              type="text"
+              value={especialidade}
+              onChange={(e) => setEspecialidade(e.target.value)}
+              placeholder="Especialidade / Linha de produtos"
+              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="px-3 py-1.5 text-xs text-slate-400"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={saving || !nome.trim()}
+              className="px-4 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold text-xs disabled:opacity-50"
+            >
+              {saving ? 'Salvando...' : 'Salvar Fornecedor'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider">Parceiros Homologados</span>
+            <span className="text-xs font-bold uppercase tracking-wider">Fornecedores no Banco</span>
             <Building className="w-4 h-4 text-slate-400" />
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-slate-100">
-            {fornecedoresCompletos.length} fornecedores
+            {fornecedoresCompletos.length} parceiro(s)
           </div>
           <div className="text-xs text-emerald-400 mt-2 font-semibold">
-            100% com tabela auditada
+            Sincronizado com NFs e Cotações
           </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider">Faturado Obra 2026</span>
+            <span className="text-xs font-bold uppercase tracking-wider">Faturado na Fase Ativa</span>
             <TrendingUp className="w-4 h-4 text-blue-400" />
           </div>
-          <div className="text-2xl font-black text-blue-400">
-            R$ {totalVolume2026.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+          <div className="text-2xl font-black text-blue-400 font-mono tabular-nums">
+            R$ {totalVolumeFaseAtiva.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
           </div>
-          <div className="text-xs text-slate-400 mt-2">
-            Zumkeller, Telhanorte, Sodimac e Longametragem
+          <div className="text-xs text-slate-400 mt-2 truncate">
+            {project ? project.nome : 'Nenhuma fase selecionada'}
           </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider">Histórico Real 2024</span>
+            <span className="text-xs font-bold uppercase tracking-wider">Histórico Base Cadastrada</span>
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
           </div>
-          <div className="text-2xl font-black text-emerald-400">
+          <div className="text-2xl font-black text-emerald-400 font-mono tabular-nums">
             R$ {totalHistorico2024.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
           </div>
           <div className="text-xs text-slate-400 mt-2">
-            Banheiro Acessibilidade e Esquadrias
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
-          <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider">Acumulado Geral</span>
-            <Store className="w-4 h-4 text-amber-400" />
-          </div>
-          <div className="text-2xl font-black text-amber-400">
-            R$ {(totalHistorico2024 + totalVolume2026).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-          </div>
-          <div className="text-xs text-slate-400 mt-2">
-            Compras de materiais do ecossistema
+            Volume histórico registrado em `fornecedor`
           </div>
         </div>
       </div>
 
-      {/* Barra de Filtros e Busca */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row gap-3 items-center justify-between">
         <div className="relative w-full md:w-80">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -285,47 +270,50 @@ export const SuppliersScreen: React.FC<SuppliersScreenProps> = ({
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por nome, especialidade ou endereço..."
+            placeholder="Buscar por nome ou especialidade..."
             className="w-full pl-9 pr-4 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400"
           />
         </div>
 
-        {/* Categorias / Tipos */}
         <div className="flex items-center gap-1.5 overflow-x-auto w-full md:w-auto pb-1 md:pb-0 text-xs">
-          {[
-            { id: 'todos', label: 'Todos os Parceiros' },
-            { id: 'home center', label: 'Home Centers' },
-            { id: 'depósito', label: 'Depósitos' },
-            { id: 'marmoraria', label: 'Marmoraria' },
-            { id: 'elétrica', label: 'Elétrica' },
-          ].map((cat) => (
+          <button
+            onClick={() => setSelectedCategory('todos')}
+            className={`px-3 py-1.5 rounded-lg font-bold whitespace-nowrap transition-colors ${
+              selectedCategory === 'todos'
+                ? 'bg-amber-400 text-slate-950'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Todos
+          </button>
+          {tiposOptions.map((tipo) => (
             <button
-              key={cat.id}
-              onClick={() => setSelectedCategory(cat.id)}
+              key={tipo}
+              onClick={() => setSelectedCategory(tipo)}
               className={`px-3 py-1.5 rounded-lg font-bold whitespace-nowrap transition-colors ${
-                selectedCategory === cat.id
+                selectedCategory === tipo
                   ? 'bg-amber-400 text-slate-950'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-200'
               }`}
             >
-              {cat.label}
+              {tipo}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Grid de Fornecedores */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {fornecedoresFiltrados.map((forn) => {
-          const temCompras2026 = forn.volume2026 > 0;
-
-          return (
+      {fornecedoresFiltrados.length === 0 ? (
+        <div className="py-12 text-center text-xs text-slate-400 border border-dashed border-slate-800 rounded-2xl">
+          Nenhum fornecedor encontrado para o filtro selecionado.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {fornecedoresFiltrados.map((forn) => (
             <div
               key={forn.id}
               className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:border-slate-700 transition-all flex flex-col justify-between"
             >
               <div>
-                {/* Header do Card */}
                 <div className="flex items-start justify-between gap-2 mb-3">
                   <div>
                     <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-400 border border-slate-700/50 mb-1.5">
@@ -337,45 +325,43 @@ export const SuppliersScreen: React.FC<SuppliersScreenProps> = ({
                   </div>
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
                     <CheckCircle2 className="w-3 h-3" />
-                    Homologado
+                    {forn.status}
                   </span>
                 </div>
 
-                {/* Especialidade */}
-                <p className="text-xs text-slate-400 mb-4 leading-relaxed">
-                  {forn.especialidade}
-                </p>
+                <p className="text-xs text-slate-400 mb-4 leading-relaxed">{forn.especialidade}</p>
 
-                {/* Metadados de Contato */}
                 <div className="space-y-1.5 text-xs text-slate-400 bg-slate-50 dark:bg-slate-800/40 p-3 rounded-xl border border-slate-100 dark:border-slate-800/60 mb-4">
-                  <div className="flex items-center gap-2 truncate">
-                    <MapPin className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-                    <span className="truncate">{forn.endereco}</span>
-                  </div>
                   <div className="flex items-center gap-2">
                     <Phone className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-                    <span>{forn.telefone}</span>
+                    <span>{forn.telefone || 'Contato não informado'}</span>
                   </div>
                 </div>
 
-                {/* Financeiro Consolidado */}
                 <div className="grid grid-cols-2 gap-2 text-xs mb-4">
                   <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">Histórico 2024</span>
-                    <span className="font-bold text-slate-200">
+                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">
+                      Histórico Cadastrado
+                    </span>
+                    <span className="font-bold text-slate-200 font-mono tabular-nums">
                       R$ {forn.historico2024.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
                   <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800">
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">Compras 2026</span>
-                    <span className={`font-bold ${temCompras2026 ? 'text-emerald-400' : 'text-slate-400'}`}>
-                      R$ {forn.volume2026.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">
+                      Fase Atual ({forn.comprasCountFaseAtiva} NF)
+                    </span>
+                    <span
+                      className={`font-bold font-mono tabular-nums ${
+                        forn.volumeFaseAtiva > 0 ? 'text-emerald-400' : 'text-slate-400'
+                      }`}
+                    >
+                      R$ {forn.volumeFaseAtiva.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Botões de Ação */}
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                 <button
                   onClick={() => onNavigateTab('catalogo')}
@@ -385,9 +371,9 @@ export const SuppliersScreen: React.FC<SuppliersScreenProps> = ({
                 </button>
               </div>
             </div>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

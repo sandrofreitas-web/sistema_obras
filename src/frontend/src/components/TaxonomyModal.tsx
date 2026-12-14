@@ -1,11 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ListTree,
   Plus,
   Trash2,
-  RotateCcw,
   Search,
-  Filter,
   Tag,
   Building,
   Layers,
@@ -18,624 +16,586 @@ import {
   Trash,
   ChevronDown,
   ChevronRight,
-  FolderPlus,
+  DoorOpen,
+  Package,
+  Edit3,
   Check,
   X,
+  AlertTriangle,
 } from 'lucide-react';
-import { TaxonomiaClasse, TaxonomiaCategoria, TaxonomiaTipo } from '../types';
-import { storageService } from '../services/storageService';
-import { DEFAULT_TAXONOMIA } from '../data/initialData';
+import { TaxonomiaArvoreItem, TaxonomiaCategoriaApi } from '../types';
+import { useTaxonomia, useTaxonomiaMutations } from '../hooks/useObraQueries';
 
 interface TaxonomyModalProps {
-  taxonomia: TaxonomiaClasse[];
-  onTaxonomiaUpdated: (newTax: TaxonomiaClasse[]) => void;
+  onTaxonomiaUpdated?: () => void;
 }
 
-// Mapeamento de ícones por classe/grupo
 const getGroupIcon = (classeNome: string) => {
   const norm = classeNome.toLowerCase();
-  if (norm.includes('bruto') || norm.includes('estrutura')) return <Building className="w-4 h-4 text-amber-400" />;
-  if (norm.includes('revestimento')) return <Layers className="w-4 h-4 text-emerald-400" />;
-  if (norm.includes('hidr')) return <Droplets className="w-4 h-4 text-sky-400" />;
-  if (norm.includes('elét') || norm.includes('elet')) return <Zap className="w-4 h-4 text-yellow-400" />;
-  if (norm.includes('louça') || norm.includes('metal')) return <Bath className="w-4 h-4 text-cyan-400" />;
-  if (norm.includes('marmor') || norm.includes('divisór')) return <Hammer className="w-4 h-4 text-stone-400" />;
-  if (norm.includes('gesso') || norm.includes('forro') || norm.includes('drywall')) return <Maximize2 className="w-4 h-4 text-teal-400" />;
-  if (norm.includes('pint')) return <Paintbrush className="w-4 h-4 text-rose-400" />;
-  if (norm.includes('caçamb') || norm.includes('entulho') || norm.includes('serviço')) return <Trash className="w-4 h-4 text-orange-400" />;
+  if (norm.includes('bruto') || norm.includes('estrutura'))
+    return <Building className="w-4 h-4 text-amber-400" />;
+  if (norm.includes('revestimento'))
+    return <Layers className="w-4 h-4 text-emerald-400" />;
+  if (norm.includes('hidr'))
+    return <Droplets className="w-4 h-4 text-sky-400" />;
+  if (norm.includes('elét') || norm.includes('elet'))
+    return <Zap className="w-4 h-4 text-yellow-400" />;
+  if (norm.includes('louça') || norm.includes('metal'))
+    return <Bath className="w-4 h-4 text-cyan-400" />;
+  if (norm.includes('marmor') || norm.includes('divisór'))
+    return <Hammer className="w-4 h-4 text-stone-400" />;
+  if (norm.includes('esquadria') || norm.includes('vidra'))
+    return <DoorOpen className="w-4 h-4 text-indigo-400" />;
+  if (norm.includes('gesso') || norm.includes('forro') || norm.includes('drywall'))
+    return <Maximize2 className="w-4 h-4 text-teal-400" />;
+  if (norm.includes('pint'))
+    return <Paintbrush className="w-4 h-4 text-rose-400" />;
+  if (norm.includes('caçamb') || norm.includes('entulho') || norm.includes('prelim'))
+    return <Trash className="w-4 h-4 text-orange-400" />;
+  if (norm.includes('diversos'))
+    return <Package className="w-4 h-4 text-violet-400" />;
   return <Tag className="w-4 h-4 text-slate-400" />;
 };
 
-export const TaxonomyModal: React.FC<TaxonomyModalProps> = ({
-  taxonomia,
-  onTaxonomiaUpdated,
-}) => {
+const UNIDADES_PADRAO = ['un', 'm²', 'm', 'm³', 'cx', 'kg', 'saco', 'litro', 'lata', 'rolo', 'par', 'peça'];
+
+export const TaxonomyModal: React.FC<TaxonomyModalProps> = ({ onTaxonomiaUpdated }) => {
+  const { data: taxBundle, isLoading, isError, error, refetch } = useTaxonomia();
+  const { createCategoria, updateCategoria, deleteCategoria } = useTaxonomiaMutations();
+
+  const arvore: TaxonomiaArvoreItem[] = taxBundle?.arvore || [];
+
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('todos');
-  
-  // Controle de adição rápida inline
+  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('todos');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<number, boolean>>({});
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Formulário de nova categoria (Nível 2)
   const [isAddingCategory, setIsAddingCategory] = useState(false);
-  const [targetClassId, setTargetClassId] = useState<string>('');
-  const [newCatName, setNewCatName] = useState('');
-  
-  const [isAddingGroup, setIsAddingGroup] = useState(false);
-  const [newGroupName, setNewGroupName] = useState('');
+  const [newClasseId, setNewClasseId] = useState<number>(0);
+  const [newSubgrupo, setNewSubgrupo] = useState('');
+  const [newTipo, setNewTipo] = useState('');
+  const [newUnidade, setNewUnidade] = useState('un');
+  const [newFator, setNewFator] = useState('1');
 
-  // Adição inline de tipo para uma categoria específica
-  const [addingTypeFor, setAddingTypeFor] = useState<{ classId: string; catId: string } | null>(null);
-  const [newTypeNameInput, setNewTypeNameInput] = useState('');
+  // Edição inline de categoria (Nível 2)
+  const [editingCatId, setEditingCatId] = useState<number | null>(null);
+  const [editClasseId, setEditClasseId] = useState<number>(0);
+  const [editSubgrupo, setEditSubgrupo] = useState('');
+  const [editTipo, setEditTipo] = useState('');
+  const [editUnidade, setEditUnidade] = useState('un');
+  const [editFator, setEditFator] = useState('1');
 
-  // Grupos colapsados (se o usuário quiser recolher)
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-
-  const toggleGroupCollapse = (groupId: string) => {
-    setCollapsedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+  const toggleGroupCollapse = (classeId: number) => {
+    setCollapsedGroups((prev) => ({ ...prev, [classeId]: !prev[classeId] }));
   };
 
-  // Métricas de resumo
-  const totalClasses = taxonomia.length;
+  const totalClasses = arvore.length;
   const totalCategorias = useMemo(
-    () => taxonomia.reduce((acc, cl) => acc + cl.categorias.length, 0),
-    [taxonomia]
-  );
-  const totalTipos = useMemo(
-    () => taxonomia.reduce((acc, cl) => acc + cl.categorias.reduce((cAcc, cat) => cAcc + cat.tipos.length, 0), 0),
-    [taxonomia]
+    () => arvore.reduce((acc, cl) => acc + cl.categorias.length, 0),
+    [arvore]
   );
 
-  // Filtragem
-  const filteredTaxonomia = useMemo(() => {
-    let result = taxonomia;
-
-    if (selectedGroupFilter !== 'todos') {
-      result = result.filter((cl) => cl.id === selectedGroupFilter);
+  const filteredArvore = useMemo(() => {
+    let result = arvore;
+    if (selectedClassFilter !== 'todos') {
+      result = result.filter((cl) => String(cl.id) === selectedClassFilter);
     }
-
     if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase();
+      const q = searchTerm.toLowerCase().trim();
       result = result
         .map((cl) => {
-          const matchClass = cl.nome.toLowerCase().includes(term);
-          const filteredCategories = cl.categorias.filter((cat) => {
-            const matchCat = cat.nome.toLowerCase().includes(term);
-            const matchType = cat.tipos.some((t) => t.nome.toLowerCase().includes(term));
-            return matchCat || matchType || matchClass;
-          });
-
+          const matchClass = cl.nome.toLowerCase().includes(q);
+          const filteredCats = cl.categorias.filter(
+            (c) =>
+              matchClass ||
+              c.tipo.toLowerCase().includes(q) ||
+              (c.subgrupo || '').toLowerCase().includes(q)
+          );
           return {
             ...cl,
-            categorias: matchClass ? cl.categorias : filteredCategories,
+            categorias: matchClass ? cl.categorias : filteredCats,
           };
         })
-        .filter((cl) => cl.categorias.length > 0 || cl.nome.toLowerCase().includes(term));
+        .filter((cl) => cl.categorias.length > 0 || cl.nome.toLowerCase().includes(q));
     }
-
     return result;
-  }, [taxonomia, selectedGroupFilter, searchTerm]);
+  }, [arvore, selectedClassFilter, searchTerm]);
 
-  // Manipulação de dados
-  const handleSaveTaxonomia = (updated: TaxonomiaClasse[]) => {
-    storageService.saveTaxonomia(updated);
-    onTaxonomiaUpdated(updated);
+  const openAddForm = (presetClasseId?: number) => {
+    setActionError(null);
+    setNewClasseId(presetClasseId || arvore[0]?.id || 0);
+    setNewSubgrupo('');
+    setNewTipo('');
+    setNewUnidade('un');
+    setNewFator('1');
+    setIsAddingCategory(true);
   };
 
-  const handleCreateGroup = (e: React.FormEvent) => {
+  const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newGroupName.trim()) return;
-
-    const newGroup: TaxonomiaClasse = {
-      id: `classe-${Date.now()}`,
-      nome: newGroupName.trim(),
-      categorias: [
-        {
-          id: `cat-${Date.now()}`,
-          nome: 'Geral',
-          tipos: [{ id: `tipo-${Date.now()}`, nome: 'Padrão' }],
-        },
-      ],
-    };
-
-    handleSaveTaxonomia([...taxonomia, newGroup]);
-    setNewGroupName('');
-    setIsAddingGroup(false);
-  };
-
-  const handleCreateCategory = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCatName.trim() || !targetClassId) return;
-
-    const updated = taxonomia.map((cl) => {
-      if (cl.id === targetClassId) {
-        return {
-          ...cl,
-          categorias: [
-            ...cl.categorias,
-            {
-              id: `cat-${Date.now()}`,
-              nome: newCatName.trim(),
-              tipos: [{ id: `tipo-${Date.now()}`, nome: 'Padrão' }],
-            },
-          ],
-        };
-      }
-      return cl;
-    });
-
-    handleSaveTaxonomia(updated);
-    setNewCatName('');
-    setIsAddingCategory(false);
-  };
-
-  const handleAddTypeToCategory = (classId: string, catId: string) => {
-    if (!newTypeNameInput.trim()) return;
-
-    const updated = taxonomia.map((cl) => {
-      if (cl.id === classId) {
-        return {
-          ...cl,
-          categorias: cl.categorias.map((cat) => {
-            if (cat.id === catId) {
-              return {
-                ...cat,
-                tipos: [...cat.tipos, { id: `tipo-${Date.now()}`, nome: newTypeNameInput.trim() }],
-              };
-            }
-            return cat;
-          }),
-        };
-      }
-      return cl;
-    });
-
-    handleSaveTaxonomia(updated);
-    setNewTypeNameInput('');
-    setAddingTypeFor(null);
-  };
-
-  const handleDeleteType = (classId: string, catId: string, typeId: string) => {
-    const updated = taxonomia.map((cl) => {
-      if (cl.id === classId) {
-        return {
-          ...cl,
-          categorias: cl.categorias.map((cat) => {
-            if (cat.id === catId) {
-              return {
-                ...cat,
-                tipos: cat.tipos.filter((t) => t.id !== typeId),
-              };
-            }
-            return cat;
-          }),
-        };
-      }
-      return cl;
-    });
-
-    handleSaveTaxonomia(updated);
-  };
-
-  const handleDeleteCategory = (classId: string, catId: string, catNome: string) => {
-    if (confirm(`Remover a categoria "${catNome}" e todos os seus tipos associados?`)) {
-      const updated = taxonomia.map((cl) => {
-        if (cl.id === classId) {
-          return {
-            ...cl,
-            categorias: cl.categorias.filter((cat) => cat.id !== catId),
-          };
-        }
-        return cl;
+    setActionError(null);
+    if (!newClasseId || !newTipo.trim()) return;
+    try {
+      await createCategoria.mutateAsync({
+        classe_id: newClasseId,
+        subgrupo: newSubgrupo.trim() || null,
+        tipo: newTipo.trim(),
+        unidade_padrao: newUnidade.trim() || 'un',
+        fator_embalagem_padrao: Math.max(0.001, parseFloat(newFator) || 1),
       });
-      handleSaveTaxonomia(updated);
+      setIsAddingCategory(false);
+      setNewTipo('');
+      setNewSubgrupo('');
+      onTaxonomiaUpdated?.();
+    } catch (err: any) {
+      setActionError(err?.detail || err?.message || 'Não foi possível criar a categoria.');
     }
   };
 
-  const handleDeleteGroup = (classId: string, groupNome: string) => {
-    if (confirm(`Excluir o grupo/classe "${groupNome}" e todas as suas categorias?`)) {
-      const updated = taxonomia.filter((cl) => cl.id !== classId);
-      handleSaveTaxonomia(updated);
+  const startEditCategory = (cat: TaxonomiaCategoriaApi) => {
+    setActionError(null);
+    setEditingCatId(cat.id);
+    setEditClasseId(cat.classe_id);
+    setEditSubgrupo(cat.subgrupo || '');
+    setEditTipo(cat.tipo);
+    setEditUnidade(cat.unidade_padrao || 'un');
+    setEditFator(String(cat.fator_embalagem_padrao ?? 1));
+  };
+
+  const handleSaveEditCategory = async (catId: number) => {
+    setActionError(null);
+    if (!editTipo.trim()) return;
+    try {
+      await updateCategoria.mutateAsync({
+        categoriaId: catId,
+        payload: {
+          classe_id: editClasseId,
+          subgrupo: editSubgrupo.trim() || null,
+          tipo: editTipo.trim(),
+          unidade_padrao: editUnidade.trim() || 'un',
+          fator_embalagem_padrao: Math.max(0.001, parseFloat(editFator) || 1),
+        },
+      });
+      setEditingCatId(null);
+      onTaxonomiaUpdated?.();
+    } catch (err: any) {
+      setActionError(err?.detail || err?.message || 'Erro ao atualizar categoria.');
     }
   };
 
-  const handleResetDefaults = () => {
-    if (confirm('Restaurar a estrutura oficial da taxonomia padronizada da obra ICENV 2026?')) {
-      storageService.saveTaxonomia(DEFAULT_TAXONOMIA);
-      onTaxonomiaUpdated(DEFAULT_TAXONOMIA);
+  const handleDeleteCategory = async (cat: TaxonomiaCategoriaApi) => {
+    setActionError(null);
+    if (!confirm(`Excluir a categoria "${cat.tipo}"?`)) return;
+    try {
+      await deleteCategoria.mutateAsync(cat.id);
+      onTaxonomiaUpdated?.();
+    } catch (err: any) {
+      setActionError(
+        err?.detail ||
+          err?.message ||
+          'Não foi possível excluir a categoria (verifique se há materiais vinculados).'
+      );
     }
   };
+
+  if (isLoading) {
+    return (
+      <div className="max-w-7xl mx-auto p-6 text-xs text-slate-400 font-mono">
+        Carregando catálogo canônico de taxonomia do PostgreSQL...
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="max-w-3xl mx-auto mt-6 bg-rose-950/30 border border-rose-500/40 rounded-2xl p-6 text-center space-y-3">
+        <AlertTriangle className="w-8 h-8 text-rose-400 mx-auto" />
+        <h2 className="text-sm font-bold text-white">Falha ao carregar Taxonomia</h2>
+        <p className="text-xs text-rose-200 font-mono">
+          {(error as any)?.detail || (error as any)?.message || 'Erro de comunicação com o servidor.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs"
+        >
+          Tentar novamente
+        </button>
+      </div>
+    );
+  }
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6 pb-20">
-      {/* Top Header & Overview */}
+    <div className="max-w-7xl mx-auto space-y-5 pb-20">
+      {/* Cabeçalho */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900 border border-slate-800 p-4 sm:p-5 rounded-xl shadow-sm">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center flex-shrink-0">
             <ListTree className="w-6 h-6 stroke-[2.2]" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-                Taxonomia: Grupos, Categorias & Tipos
+                Taxonomia Única (11 Classes Canônicas &amp; Categorias)
               </h1>
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-amber-400 border border-slate-700">
-                Tabela Mestra
+              <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-800 text-amber-400 border border-slate-700">
+                PostgreSQL · Fonte Única
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Estrutura normalizada para classificação e inteligência artificial de leitura de etiquetas.
+            <p className="text-xs text-slate-400 mt-1">
+              {totalClasses} classes estruturais fixas (ordem do fluxo construtivo) e {totalCategorias} categorias/tipos editáveis de Nível 2.
             </p>
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex items-center flex-wrap gap-2 self-start md:self-center">
-          <button
-            onClick={() => setIsAddingGroup(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 hover:text-white transition-all shadow-sm"
-          >
-            <FolderPlus className="w-3.5 h-3.5 text-amber-400" />
-            + Novo Grupo
-          </button>
-          <button
-            onClick={() => {
-              setTargetClassId(taxonomia[0]?.id || '');
-              setIsAddingCategory(true);
-            }}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold transition-all shadow-sm active:scale-95"
-          >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            + Nova Categoria
-          </button>
-          <button
-            onClick={handleResetDefaults}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-800 bg-slate-900 text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition-all"
-            title="Restaurar taxonomia original da construção civil"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Restaurar
-          </button>
-        </div>
-      </div>
-
-      {/* KPI Counters */}
-      <div className="grid grid-cols-3 gap-3 sm:gap-4">
-        <div className="bg-slate-900/90 border border-slate-800/90 rounded-xl p-3.5 flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Grupos / Classes</span>
-            <p className="text-xl sm:text-2xl font-black text-amber-400 mt-0.5">{totalClasses}</p>
-          </div>
-          <Building className="w-6 h-6 text-slate-700" />
-        </div>
-        <div className="bg-slate-900/90 border border-slate-800/90 rounded-xl p-3.5 flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Categorias</span>
-            <p className="text-xl sm:text-2xl font-black text-emerald-400 mt-0.5">{totalCategorias}</p>
-          </div>
-          <Layers className="w-6 h-6 text-slate-700" />
-        </div>
-        <div className="bg-slate-900/90 border border-slate-800/90 rounded-xl p-3.5 flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Tipos Homologados</span>
-            <p className="text-xl sm:text-2xl font-black text-sky-400 mt-0.5">{totalTipos}</p>
-          </div>
-          <Tag className="w-6 h-6 text-slate-700" />
-        </div>
-      </div>
-
-      {/* Modais Inline de Cadastro Rápido */}
-      {isAddingGroup && (
-        <form
-          onSubmit={handleCreateGroup}
-          className="bg-amber-500/10 border border-amber-500/30 p-4 rounded-xl flex items-center gap-3 animate-in fade-in duration-200"
+        <button
+          type="button"
+          onClick={() => openAddForm()}
+          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shadow-sm transition-all self-start md:self-auto"
         >
-          <FolderPlus className="w-5 h-5 text-amber-400 flex-shrink-0" />
-          <input
-            type="text"
-            value={newGroupName}
-            onChange={(e) => setNewGroupName(e.target.value)}
-            placeholder="Nome do Novo Grupo / Classe (ex: Climatização, Impermeabilização, Paisagismo)..."
-            className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs sm:text-sm text-white outline-none focus:border-amber-400"
-            autoFocus
-          />
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 flex-shrink-0 shadow"
-          >
-            <Check className="w-4 h-4 stroke-[2.5]" />
-            Salvar Grupo
-          </button>
+          <Plus className="w-4 h-4 stroke-[2.5]" />
+          <span>Nova Categoria (Nível 2)</span>
+        </button>
+      </div>
+
+      {actionError && (
+        <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-3 flex items-center justify-between gap-3 text-xs text-rose-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+            <span>{actionError}</span>
+          </div>
           <button
             type="button"
-            onClick={() => setIsAddingGroup(false)}
-            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+            onClick={() => setActionError(null)}
+            className="text-rose-300 hover:text-white"
           >
-            Cancelar
+            <X className="w-4 h-4" />
           </button>
-        </form>
+        </div>
       )}
 
+      {/* Formulário de Nova Categoria */}
       {isAddingCategory && (
         <form
           onSubmit={handleCreateCategory}
-          className="bg-sky-500/10 border border-sky-500/30 p-4 rounded-xl flex flex-col sm:flex-row items-stretch sm:items-center gap-3 animate-in fade-in duration-200"
+          className="bg-slate-900 border border-amber-500/30 rounded-xl p-4 space-y-3"
         >
-          <div className="flex items-center gap-2 flex-1">
-            <span className="text-xs font-semibold text-slate-300 whitespace-nowrap">Grupo:</span>
-            <select
-              value={targetClassId}
-              onChange={(e) => setTargetClassId(e.target.value)}
-              className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-sky-400 flex-1 max-w-xs"
-            >
-              {taxonomia.map((cl) => (
-                <option key={cl.id} value={cl.id}>
-                  {cl.nome}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2 flex-1">
-            <input
-              type="text"
-              value={newCatName}
-              onChange={(e) => setNewCatName(e.target.value)}
-              placeholder="Nome da nova Categoria (ex: Torneiras, Ralos, Argamassas)..."
-              className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-sky-400"
-              autoFocus
-            />
-          </div>
-
-          <div className="flex items-center gap-2 justify-end">
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow"
-            >
-              <Check className="w-4 h-4 stroke-[2.5]" />
-              Salvar Categoria
-            </button>
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+              Cadastrar Nova Categoria / Tipo (Nível 2)
+            </h3>
             <button
               type="button"
               onClick={() => setIsAddingCategory(false)}
-              className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+              className="text-slate-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                Classe Canônica *
+              </label>
+              <select
+                value={newClasseId}
+                onChange={(e) => setNewClasseId(Number(e.target.value))}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400"
+              >
+                {arvore.map((cl) => (
+                  <option key={cl.id} value={cl.id}>
+                    {cl.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                Subgrupo (opcional)
+              </label>
+              <input
+                type="text"
+                value={newSubgrupo}
+                onChange={(e) => setNewSubgrupo(e.target.value)}
+                placeholder="Ex: Piso, Esquadrias, Fixação"
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                Tipo / Categoria *
+              </label>
+              <input
+                type="text"
+                required
+                value={newTipo}
+                onChange={(e) => setNewTipo(e.target.value)}
+                placeholder="Ex: Janelas e Venezianas"
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                Unidade Padrão
+              </label>
+              <select
+                value={newUnidade}
+                onChange={(e) => setNewUnidade(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400"
+              >
+                {UNIDADES_PADRAO.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                Fator Embalagem
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={newFator}
+                onChange={(e) => setNewFator(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setIsAddingCategory(false)}
+              className="px-3 py-1.5 rounded-lg text-xs text-slate-400 hover:text-white"
             >
               Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={createCategoria.isPending || !newTipo.trim()}
+              className="px-4 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs disabled:opacity-50"
+            >
+              {createCategoria.isPending ? 'Salvando...' : 'Salvar Categoria'}
             </button>
           </div>
         </form>
       )}
 
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 bg-slate-900/60 border border-slate-800/80 p-3 rounded-xl">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+      {/* Barra de Filtro & Busca */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row gap-3 items-center justify-between">
+        <div className="relative w-full sm:w-80">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por grupo, categoria ou tipo de material..."
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-amber-400 transition-colors"
+            placeholder="Buscar classe, subgrupo ou categoria..."
+            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs text-white outline-none focus:border-amber-400"
           />
         </div>
-
-        <div className="flex items-center gap-2">
-          <Filter className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-          <select
-            value={selectedGroupFilter}
-            onChange={(e) => setSelectedGroupFilter(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300 outline-none focus:border-amber-400 cursor-pointer"
-          >
-            <option value="todos">Todos os Grupos ({totalClasses})</option>
-            {taxonomia.map((cl) => (
-              <option key={cl.id} value={cl.id}>
-                {cl.nome}
-              </option>
-            ))}
-          </select>
-        </div>
+        <select
+          value={selectedClassFilter}
+          onChange={(e) => setSelectedClassFilter(e.target.value)}
+          className="w-full sm:w-72 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+        >
+          <option value="todos">Todas as 11 classes canônicas</option>
+          {arvore.map((cl) => (
+            <option key={cl.id} value={String(cl.id)}>
+              #{cl.ordem} · {cl.nome} ({cl.categorias.length})
+            </option>
+          ))}
+        </select>
       </div>
 
-      {/* Tabela de Grupos e Categorias */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-slate-300 border-collapse">
-            <thead>
-              <tr className="bg-slate-950 border-b border-slate-800 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <th className="py-3 px-4 w-48">Grupo / Classe</th>
-                <th className="py-3 px-4 w-56">Categoria</th>
-                <th className="py-3 px-4">Tipos / Subitens Padronizados</th>
-                <th className="py-3 px-4 w-28 text-center">Ações</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70">
-              {filteredTaxonomia.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="py-12 text-center text-slate-500">
-                    Nenhuma categoria ou grupo encontrado para o filtro aplicado.
-                  </td>
-                </tr>
-              ) : (
-                filteredTaxonomia.map((classe) => {
-                  const isCollapsed = !!collapsedGroups[classe.id];
-                  const hasCategories = classe.categorias.length > 0;
+      {/* Lista das 11 Classes Canônicas */}
+      <div className="space-y-3">
+        {filteredArvore.map((cl) => {
+          const isCollapsed = Boolean(collapsedGroups[cl.id]);
+          const bySubgrupo = new Map<string, TaxonomiaCategoriaApi[]>();
+          cl.categorias.forEach((c) => {
+            const grp = (c.subgrupo || 'Sem subgrupo').trim();
+            const arr = bySubgrupo.get(grp) || [];
+            arr.push(c);
+            bySubgrupo.set(grp, arr);
+          });
 
-                  return (
-                    <React.Fragment key={classe.id}>
-                      {/* Linha Cabeçalho de Grupo */}
-                      <tr className="bg-slate-950/80 border-t border-slate-800 hover:bg-slate-950 transition-colors">
-                        <td colSpan={4} className="py-2.5 px-4">
-                          <div className="flex items-center justify-between">
-                            <button
-                              onClick={() => toggleGroupCollapse(classe.id)}
-                              className="flex items-center gap-2 text-left font-bold text-sm text-white hover:text-amber-400 transition-colors group"
-                            >
-                              <div className="text-slate-500 group-hover:text-amber-400 transition-colors">
-                                {isCollapsed ? (
-                                  <ChevronRight className="w-4 h-4" />
-                                ) : (
-                                  <ChevronDown className="w-4 h-4" />
-                                )}
-                              </div>
-                              <div className="w-6 h-6 rounded bg-slate-800 flex items-center justify-center">
-                                {getGroupIcon(classe.nome)}
-                              </div>
-                              <span>{classe.nome}</span>
-                              <span className="text-[11px] font-normal text-slate-400">
-                                ({classe.categorias.length} {classe.categorias.length === 1 ? 'categoria' : 'categorias'})
-                              </span>
-                            </button>
+          return (
+            <div
+              key={cl.id}
+              className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden"
+            >
+              <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 bg-slate-950/60 border-b border-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() => toggleGroupCollapse(cl.id)}
+                  className="flex items-center gap-2.5 text-left"
+                >
+                  {isCollapsed ? (
+                    <ChevronRight className="w-4 h-4 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-amber-400" />
+                  )}
+                  {getGroupIcon(cl.nome)}
+                  <span className="text-sm font-bold text-white">{cl.nome}</span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400">
+                    ordem {cl.ordem}
+                  </span>
+                  {cl.eh_diversos && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                      Classe Padrão / Provisionável WBS
+                    </span>
+                  )}
+                </button>
 
-                            <div className="flex items-center gap-2">
-                              <button
-                                onClick={() => {
-                                  setTargetClassId(classe.id);
-                                  setIsAddingCategory(true);
-                                }}
-                                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold flex items-center gap-1 border border-slate-700 transition-colors"
-                              >
-                                <Plus className="w-3 h-3 text-amber-400" />
-                                Adicionar Categoria
-                              </button>
-                              <button
-                                onClick={() => handleDeleteGroup(classe.id, classe.nome)}
-                                className="p-1 text-slate-500 hover:text-rose-400 rounded hover:bg-slate-800 transition-colors"
-                                title="Excluir grupo inteiro"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {cl.categorias.length} categoria(s)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openAddForm(cl.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-amber-400 hover:text-slate-950 text-amber-300 text-[11px] font-bold transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>+ Categoria</span>
+                  </button>
+                </div>
+              </div>
+
+              {!isCollapsed && (
+                <div className="p-4 space-y-3">
+                  {cl.categorias.length === 0 ? (
+                    <p className="text-xs text-slate-500 italic">
+                      Nenhuma categoria cadastrada nesta classe.
+                    </p>
+                  ) : (
+                    Array.from(bySubgrupo.entries()).map(([subgrupoLabel, cats]) => (
+                      <div key={subgrupoLabel} className="space-y-1.5">
+                        {subgrupoLabel !== 'Sem subgrupo' && (
+                          <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold px-1">
+                            Subgrupo: {subgrupoLabel}
                           </div>
-                        </td>
-                      </tr>
-
-                      {/* Linhas de Categorias do Grupo (se não estiver colapsado) */}
-                      {!isCollapsed && (
-                        <>
-                          {!hasCategories ? (
-                            <tr className="bg-slate-900/40">
-                              <td className="py-3 px-4 text-slate-500 italic">Sem categorias</td>
-                              <td colSpan={3} className="py-3 px-4 text-slate-500 text-[11px]">
-                                Nenhuma categoria cadastrada neste grupo. Clique em "+ Adicionar Categoria" acima.
-                              </td>
-                            </tr>
-                          ) : (
-                            classe.categorias.map((cat, idx) => {
-                              const isAddingThisType =
-                                addingTypeFor?.classId === classe.id && addingTypeFor?.catId === cat.id;
-
-                              return (
-                                <tr
-                                  key={cat.id}
-                                  className="hover:bg-slate-800/40 transition-colors group"
-                                >
-                                  {/* Grupo Indicador */}
-                                  <td className="py-3 px-4 align-top text-[11px] text-slate-400 border-r border-slate-800/40">
-                                    <div className="flex items-center gap-1.5 pl-6 font-medium text-slate-400">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-slate-600"></span>
-                                      <span className="truncate">{classe.nome}</span>
+                        )}
+                        <div className="divide-y divide-slate-800/70 border border-slate-800 rounded-lg bg-slate-950/50">
+                          {cats.map((cat) => {
+                            const isEditing = editingCatId === cat.id;
+                            return (
+                              <div
+                                key={cat.id}
+                                className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                {isEditing ? (
+                                  <div className="w-full grid grid-cols-1 sm:grid-cols-6 gap-2 items-center">
+                                    <select
+                                      value={editClasseId}
+                                      onChange={(e) => setEditClasseId(Number(e.target.value))}
+                                      className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                                    >
+                                      {arvore.map((opt) => (
+                                        <option key={opt.id} value={opt.id}>
+                                          {opt.nome}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      type="text"
+                                      value={editSubgrupo}
+                                      onChange={(e) => setEditSubgrupo(e.target.value)}
+                                      placeholder="Subgrupo"
+                                      className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={editTipo}
+                                      onChange={(e) => setEditTipo(e.target.value)}
+                                      placeholder="Tipo *"
+                                      className="sm:col-span-2 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                                    />
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        value={editUnidade}
+                                        onChange={(e) => setEditUnidade(e.target.value)}
+                                        className="w-16 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                                        title="Unidade padrão"
+                                      />
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        value={editFator}
+                                        onChange={(e) => setEditFator(e.target.value)}
+                                        className="w-16 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                                        title="Fator embalagem"
+                                      />
                                     </div>
-                                  </td>
-
-                                  {/* Categoria */}
-                                  <td className="py-3 px-4 align-top border-r border-slate-800/40">
-                                    <div className="font-semibold text-slate-100 flex items-center gap-2">
-                                      <span>{cat.nome}</span>
-                                      <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                                        {cat.tipos.length}
+                                    <div className="flex items-center justify-end gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={updateCategoria.isPending}
+                                        onClick={() => void handleSaveEditCategory(cat.id)}
+                                        className="p-1.5 rounded bg-emerald-500 text-slate-950 font-bold"
+                                        title="Salvar"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingCatId(null)}
+                                        className="p-1.5 rounded bg-slate-800 text-slate-300"
+                                        title="Cancelar"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span className="font-semibold text-slate-100 truncate">
+                                        {cat.tipo}
+                                      </span>
+                                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
+                                        {cat.unidade_padrao} · fator {cat.fator_embalagem_padrao}
                                       </span>
                                     </div>
-                                  </td>
-
-                                  {/* Tipos Homologados */}
-                                  <td className="py-3 px-4 align-top">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      {cat.tipos.map((tipo) => (
-                                        <span
-                                          key={tipo.id}
-                                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-800/90 text-slate-200 border border-slate-700/80 text-[11px] group/item hover:border-slate-600 transition-colors"
-                                        >
-                                          <span>{tipo.nome}</span>
-                                          <button
-                                            onClick={() => handleDeleteType(classe.id, cat.id, tipo.id)}
-                                            className="text-slate-500 hover:text-rose-400 p-0.5 transition-colors"
-                                            title="Remover tipo"
-                                          >
-                                            <X className="w-3 h-3" />
-                                          </button>
-                                        </span>
-                                      ))}
-
-                                      {/* Inline Add Type Input / Button */}
-                                      {isAddingThisType ? (
-                                        <div className="inline-flex items-center gap-1 bg-slate-950 border border-amber-400/80 rounded-md p-0.5 animate-in fade-in">
-                                          <input
-                                            type="text"
-                                            value={newTypeNameInput}
-                                            onChange={(e) => setNewTypeNameInput(e.target.value)}
-                                            onKeyDown={(e) => {
-                                              if (e.key === 'Enter') {
-                                                e.preventDefault();
-                                                handleAddTypeToCategory(classe.id, cat.id);
-                                              } else if (e.key === 'Escape') {
-                                                setAddingTypeFor(null);
-                                              }
-                                            }}
-                                            placeholder="Nome do tipo..."
-                                            className="bg-transparent text-[11px] text-white px-2 py-0.5 outline-none w-36"
-                                            autoFocus
-                                          />
-                                          <button
-                                            onClick={() => handleAddTypeToCategory(classe.id, cat.id)}
-                                            className="p-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold"
-                                            title="Confirmar"
-                                          >
-                                            <Check className="w-3 h-3 stroke-[3]" />
-                                          </button>
-                                          <button
-                                            onClick={() => setAddingTypeFor(null)}
-                                            className="p-1 rounded text-slate-400 hover:text-slate-200"
-                                            title="Cancelar"
-                                          >
-                                            <X className="w-3 h-3" />
-                                          </button>
-                                        </div>
-                                      ) : (
-                                        <button
-                                          onClick={() => {
-                                            setAddingTypeFor({ classId: classe.id, catId: cat.id });
-                                            setNewTypeNameInput('');
-                                          }}
-                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 text-amber-400/90 hover:text-amber-300 border border-dashed border-amber-500/40 text-[11px] font-medium transition-colors"
-                                          title="Adicionar novo tipo a esta categoria"
-                                        >
-                                          <Plus className="w-3 h-3" />
-                                          <span>Tipo</span>
-                                        </button>
-                                      )}
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => startEditCategory(cat)}
+                                        className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-amber-300"
+                                        title="Editar categoria"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={deleteCategoria.isPending}
+                                        onClick={() => void handleDeleteCategory(cat)}
+                                        className="p-1.5 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                                        title="Excluir categoria"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
                                     </div>
-                                  </td>
-
-                                  {/* Ações da Categoria */}
-                                  <td className="py-3 px-4 align-top text-center">
-                                    <button
-                                      onClick={() => handleDeleteCategory(classe.id, cat.id, cat.nome)}
-                                      className="p-1.5 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800/80 transition-colors"
-                                      title="Excluir categoria"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </td>
-                                </tr>
-                              );
-                            })
-                          )}
-                        </>
-                      )}
-                    </React.Fragment>
-                  );
-                })
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
               )}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

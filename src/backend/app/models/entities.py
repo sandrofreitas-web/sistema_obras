@@ -56,15 +56,41 @@ class Fornecedor(Base):
     compras = relationship("Compra", back_populates="fornecedor")
 
 
+class ClasseMaterial(Base):
+    __tablename__ = "classe_material"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    nome = Column(String(80), nullable=False, unique=True)
+    slug = Column(String(80), nullable=False, unique=True)
+    ordem = Column(Integer, nullable=False, default=100)
+    icone = Column(String(40), nullable=True)
+    eh_diversos = Column(Boolean, nullable=False, default=False)
+    ativo = Column(Boolean, nullable=False, default=True)
+    criado_em = Column(DateTime, default=datetime.utcnow)
+
+    categorias = relationship("Categoria", back_populates="classe_material")
+
+
+class MigracaoAplicada(Base):
+    __tablename__ = "migracao_aplicada"
+
+    codigo = Column(String(80), primary_key=True)
+    aplicado_em = Column(DateTime, nullable=False, default=datetime.utcnow)
+    detalhes = Column(JSON, nullable=True)
+
+
 class Categoria(Base):
     __tablename__ = "categoria"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    classe_id = Column(Integer, ForeignKey("classe_material.id", ondelete="RESTRICT"), nullable=True, index=True)
     classe = Column(String(80), nullable=False)
+    subgrupo = Column(String(100), nullable=True)
     tipo = Column(String(100), nullable=False)
     unidade_padrao = Column(String(30), nullable=False)
     fator_embalagem_padrao = Column(Numeric(10, 3), default=1.000)
 
+    classe_material = relationship("ClasseMaterial", back_populates="categorias")
     materiais = relationship("Material", back_populates="categoria")
 
 
@@ -96,6 +122,9 @@ class PrecoCaptura(Base):
     usuario_id = Column(String(36), ForeignKey("usuario.id"), nullable=True)
     preco_vista = Column(Numeric(12, 2), nullable=False)
     preco_prazo = Column(Numeric(12, 2), nullable=True)
+    preco_por_embalagem = Column(Numeric(12, 2), nullable=True)
+    cobertura_por_embalagem = Column(Numeric(10, 3), nullable=True)
+    observacoes = Column(Text, nullable=True)
     data_captura = Column(DateTime, default=datetime.utcnow)
     foto_etiqueta_url = Column(Text, nullable=True)
 
@@ -171,6 +200,7 @@ class Projeto(Base):
     ambientes = relationship("Ambiente", back_populates="projeto", cascade="all, delete-orphan")
     cenarios = relationship("Cenario", back_populates="projeto", cascade="all, delete-orphan")
     servicos_mao_obra = relationship("ServicoMaoObra", back_populates="projeto")
+    alocacoes_servico = relationship("ServicoAlocacaoFase", back_populates="projeto", cascade="all, delete-orphan")
     etapas = relationship("EtapaObra", back_populates="projeto", cascade="all, delete-orphan")
     plantas = relationship("PlantaProjeto", back_populates="projeto", cascade="all, delete-orphan")
     requisicoes = relationship("RequisicaoCampo", back_populates="projeto", cascade="all, delete-orphan")
@@ -256,6 +286,17 @@ class ItemProjeto(Base):
     qtd_calculada_bruta = Column(Numeric(10, 2), default=0.00)
     qtd_embalagem_fechada = Column(Integer, default=1)
     preco_unitario_estimado = Column(Numeric(12, 2), default=0.00)
+    descricao_item = Column(String(255), nullable=True)
+    fabricante_item = Column(String(120), nullable=True)
+    classe_id = Column(Integer, ForeignKey("classe_material.id", ondelete="SET NULL"), nullable=True, index=True)
+    classe_nome = Column(String(80), nullable=True)
+    categoria_nome = Column(String(100), nullable=True)
+    tipo_nome = Column(String(120), nullable=True)
+    unidade = Column(String(20), default="un")
+    loja_referencia = Column(String(120), nullable=True)
+    origem_item = Column(String(30), default="orcamento_base")  # 'orcamento_base' | 'aditivo_compra' | 'substituicao'
+    comprado_manual = Column(Boolean, default=False)
+    observacoes = Column(Text, nullable=True)
     status_item = Column(String(30), default="ativo")  # 'ativo', 'devolvido', 'substituido'
     substitui_item_id = Column(String(36), ForeignKey("item_projeto.id"), nullable=True)
     motivo_devolucao = Column(Text, nullable=True)
@@ -270,14 +311,59 @@ class ServicoMaoObra(Base):
     __tablename__ = "servico_mao_obra"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    projeto_id = Column(String(36), ForeignKey("projeto.id"), nullable=False)
+    cliente_id = Column(String(36), ForeignKey("cliente.id"), nullable=True)
+    projeto_macro_id = Column(String(36), ForeignKey("projeto_macro.id"), nullable=True)
+    projeto_id = Column(String(36), ForeignKey("projeto.id"), nullable=True)
+    codigo_servico = Column(String(30), nullable=True)
+    titulo = Column(String(200), nullable=True)
     prestador_nome = Column(String(120), nullable=False)
-    escopo_etapa = Column(String(200), nullable=False)
+    prestador_contato = Column(String(120), nullable=True)
+    cnpj_prestador = Column(String(30), nullable=True)
+    escopo_etapa = Column(Text, nullable=False)
+    categoria = Column(String(50), default="empreitada_global")
+    regime = Column(String(40), default="empreitada_fechada")
+    etapa_id = Column(String(36), nullable=True)
+    ambiente_id = Column(String(36), nullable=True)
+    unidade = Column(String(20), default="vb")
+    quantidade = Column(Numeric(10, 2), default=1.00)
+    valor_unitario = Column(Numeric(12, 2), default=0.00)
     valor_contratado = Column(Numeric(12, 2), nullable=False)
     valor_pago_acumulado = Column(Numeric(12, 2), default=0.00)
+    percentual_executado = Column(Integer, default=0)
+    data_inicio = Column(Date, nullable=True)
+    data_previsao_fim = Column(Date, nullable=True)
     status = Column(String(30), default="A Iniciar")
+    origem_documento = Column(String(30), default="orcamento")  # 'orcamento' | 'nfse' | 'manual'
+    numero_nfse = Column(String(60), nullable=True)
+    chave_acesso_nfse = Column(String(60), nullable=True)
+    arquivo_repositorio_path = Column(Text, nullable=True)
+    arquivo_hash_sha256 = Column(String(64), nullable=True)
+    observacoes = Column(Text, nullable=True)
+    criado_em = Column(DateTime, default=datetime.utcnow)
+    atualizado_em = Column(DateTime, default=datetime.utcnow)
 
+    cliente = relationship("Cliente")
     projeto = relationship("Projeto", back_populates="servicos_mao_obra")
+    alocacoes = relationship("ServicoAlocacaoFase", back_populates="servico", cascade="all, delete-orphan")
+    pagamentos = relationship("PagamentoMaoObra", back_populates="servico", cascade="all, delete-orphan")
+
+
+class ServicoAlocacaoFase(Base):
+    __tablename__ = "servico_alocacao_fase"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    servico_id = Column(String(36), ForeignKey("servico_mao_obra.id", ondelete="CASCADE"), nullable=False)
+    projeto_id = Column(String(36), ForeignKey("projeto.id", ondelete="CASCADE"), nullable=False)
+    ambiente_id = Column(String(36), ForeignKey("ambiente.id"), nullable=True)
+    etapa_id = Column(String(36), nullable=True)
+    criterio_split = Column(String(30), default="unico")  # 'unico', 'percentual', 'valor_manual'
+    percentual_alocado = Column(Numeric(6, 3), default=100.000)
+    valor_alocado = Column(Numeric(12, 2), nullable=False)
+    observacoes = Column(Text, nullable=True)
+    criado_em = Column(DateTime, default=datetime.utcnow)
+
+    servico = relationship("ServicoMaoObra", back_populates="alocacoes")
+    projeto = relationship("Projeto", back_populates="alocacoes_servico")
 
 
 class PagamentoMaoObra(Base):
@@ -288,12 +374,17 @@ class PagamentoMaoObra(Base):
     projeto_id = Column(String(36), ForeignKey("projeto.id"), nullable=True)
     servico_mo_id = Column(String(36), ForeignKey("servico_mao_obra.id"), nullable=True)
     prestador_nome = Column(String(120), nullable=False)
+    descricao_parcela = Column(String(200), nullable=True)
     data_pagamento = Column(Date, nullable=False)
     valor_pago = Column(Numeric(12, 2), nullable=False)
     forma_pagamento = Column(String(30), default="Pix")
     status = Column(String(20), default="Pago")  # 'Pago' | 'Programado' | 'Pendente'
+    numero_nfse = Column(String(60), nullable=True)
+    arquivo_comprovante_path = Column(Text, nullable=True)
     observacoes = Column(Text, nullable=True)
     criado_em = Column(DateTime, default=datetime.utcnow)
+
+    servico = relationship("ServicoMaoObra", back_populates="pagamentos")
 
 
 class Compra(Base):
@@ -376,6 +467,8 @@ class ItemCompra(Base):
     qtd_devolvida = Column(Numeric(10, 2), default=0.00)
     valor_devolvido = Column(Numeric(12, 2), default=0.00)
     status_item_compra = Column(String(30), default="ativo")  # 'ativo' | 'devolvido_parcial' | 'devolvido'
+    classe_id = Column(Integer, ForeignKey("classe_material.id", ondelete="SET NULL"), nullable=True, index=True)
+    classe_classificacao = Column(String(80), nullable=True)
 
     compra = relationship("Compra", back_populates="itens")
     item_projeto = relationship("ItemProjeto", back_populates="itens_compra")

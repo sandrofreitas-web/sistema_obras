@@ -1,5 +1,6 @@
 import hashlib
 import os
+import unicodedata
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -37,12 +38,18 @@ def _resolve_rep_nfs_dir() -> Optional[Path]:
     return next((p for p in REP_NFS_CANDIDATES if p.exists() and p.is_dir()), None)
 
 
-def _file_sha256(rep_dir: Optional[Path], filename: Optional[str]) -> Optional[str]:
+def _file_sha256(rep_dir: Optional[Path], filename: Optional[str], subdir: str = "Materiais") -> Optional[str]:
     if not rep_dir or not filename:
         return None
-    fpath = rep_dir / filename
-    if fpath.exists() and fpath.is_file():
-        return hashlib.sha256(fpath.read_bytes()).hexdigest()
+    for candidate in (rep_dir / subdir / filename, rep_dir / filename):
+        if candidate.exists() and candidate.is_file():
+            return hashlib.sha256(candidate.read_bytes()).hexdigest()
+    for folder in (rep_dir / subdir, rep_dir):
+        if folder.exists() and folder.is_dir():
+            target_nfc = unicodedata.normalize("NFC", filename).lower()
+            for child in folder.iterdir():
+                if child.is_file() and unicodedata.normalize("NFC", child.name).lower() == target_nfc:
+                    return hashlib.sha256(child.read_bytes()).hexdigest()
     return None
 
 
@@ -143,8 +150,8 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
                 c_obj.cliente_id = "cli-icenv"
             if not c_obj.projeto_macro_id:
                 c_obj.projeto_macro_id = "macro-icenv-2026"
-            if not c_obj.arquivo_repositorio_path:
-                c_obj.arquivo_repositorio_path = f"04. Rep_NFs/{fname}"
+            if not c_obj.arquivo_repositorio_path or c_obj.arquivo_repositorio_path == f"04. Rep_NFs/{fname}":
+                c_obj.arquivo_repositorio_path = f"04. Rep_NFs/Materiais/{fname}"
             if not c_obj.arquivo_hash_sha256:
                 c_obj.arquivo_hash_sha256 = _file_sha256(rep_dir, fname)
     db.commit()
@@ -441,7 +448,7 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
                 numero_nf=reg["numero_nf"],
                 chave_acesso=reg.get("chave_acesso"),
                 arquivo_hash_sha256=sha,
-                arquivo_repositorio_path=f"04. Rep_NFs/{fname}" if fname else None,
+                arquivo_repositorio_path=f"04. Rep_NFs/Materiais/{fname}" if fname else None,
                 tipo_documento=reg.get("tipo_documento", "compra"),
                 compra_origem_id=reg.get("compra_origem_id"),
                 data_compra=reg["data_compra"],
@@ -489,8 +496,8 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
         else:
             if not c_exist.arquivo_hash_sha256 and sha:
                 c_exist.arquivo_hash_sha256 = sha
-            if not c_exist.arquivo_repositorio_path and fname:
-                c_exist.arquivo_repositorio_path = f"04. Rep_NFs/{fname}"
+            if fname and (not c_exist.arquivo_repositorio_path or c_exist.arquivo_repositorio_path == f"04. Rep_NFs/{fname}"):
+                c_exist.arquivo_repositorio_path = f"04. Rep_NFs/Materiais/{fname}"
 
     # ------------------------------------------------------------------
     # Backfill idempotente dos 37 grupos (88 un) da NFC-e 53.813 (R$ 3.261,79)
@@ -764,7 +771,7 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
             numero_nf="000097222",
             chave_acesso="35261103840986001097650600000972221411878219",
             arquivo_hash_sha256=sha_28nov,
-            arquivo_repositorio_path="04. Rep_NFs/TelhaNorte_28Nov.pdf",
+            arquivo_repositorio_path="04. Rep_NFs/Materiais/TelhaNorte_28Nov.pdf",
             tipo_documento="compra",
             data_compra=date(2026, 11, 28),
             valor_total=Decimal("1051.00"),
@@ -789,8 +796,8 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
     else:
         if not comp_97222.foto_nf_url:
             comp_97222.foto_nf_url = "TelhaNorte_28Nov.pdf"
-        if not comp_97222.arquivo_repositorio_path:
-            comp_97222.arquivo_repositorio_path = "04. Rep_NFs/TelhaNorte_28Nov.pdf"
+        if not comp_97222.arquivo_repositorio_path or comp_97222.arquivo_repositorio_path == "04. Rep_NFs/TelhaNorte_28Nov.pdf":
+            comp_97222.arquivo_repositorio_path = "04. Rep_NFs/Materiais/TelhaNorte_28Nov.pdf"
         if not comp_97222.arquivo_hash_sha256 and sha_28nov:
             comp_97222.arquivo_hash_sha256 = sha_28nov
 
@@ -1023,7 +1030,7 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
             numero_nf="000126039",
             chave_acesso="35261203840986001097650500001260391176227591",
             arquivo_hash_sha256=sha_02dez,
-            arquivo_repositorio_path="04. Rep_NFs/TelhaNorte_02Dez.pdf",
+            arquivo_repositorio_path="04. Rep_NFs/Materiais/TelhaNorte_02Dez.pdf",
             tipo_documento="compra",
             data_compra=date(2026, 12, 2),
             valor_total=Decimal("472.90"),
@@ -1051,8 +1058,8 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
     else:
         if not comp_126039.foto_nf_url:
             comp_126039.foto_nf_url = "TelhaNorte_02Dez.pdf"
-        if not comp_126039.arquivo_repositorio_path:
-            comp_126039.arquivo_repositorio_path = "04. Rep_NFs/TelhaNorte_02Dez.pdf"
+        if not comp_126039.arquivo_repositorio_path or comp_126039.arquivo_repositorio_path == "04. Rep_NFs/TelhaNorte_02Dez.pdf":
+            comp_126039.arquivo_repositorio_path = "04. Rep_NFs/Materiais/TelhaNorte_02Dez.pdf"
         if sha_02dez and comp_126039.arquivo_hash_sha256 != sha_02dez:
             comp_126039.arquivo_hash_sha256 = sha_02dez
 
@@ -1138,7 +1145,7 @@ def seed_novembro_2026_nfs_e_splits(db: Session) -> None:
             projeto_id=feminino_id,
             fornecedor_id=forn_telha.id,
             numero_nf="CTRL-031255",
-            arquivo_repositorio_path="04. Rep_NFs/TelhaNorte_02Dez.pdf",
+            arquivo_repositorio_path="04. Rep_NFs/Materiais/TelhaNorte_02Dez.pdf",
             tipo_documento="compra",
             data_compra=date(2026, 12, 2),
             valor_total=Decimal("265.23"),

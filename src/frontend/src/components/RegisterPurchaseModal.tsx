@@ -1,15 +1,16 @@
-import React, { useEffect, useState } from 'react';
-import { X, Receipt, Upload, DollarSign, Check, Store, CreditCard } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { X, Receipt, Check, CreditCard, AlertTriangle } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Projeto, CompraReal, ItemProjeto, CreditoFornecedor } from '../types';
-import { storageService } from '../services/storageService';
 import { apiService } from '../services/apiService';
 import { getActiveCompositionItems } from '../utils/budgetComposition';
+import { invalidatePhaseQueries, useFornecedores, useTaxonomia } from '../hooks/useObraQueries';
 
 interface RegisterPurchaseModalProps {
   isOpen: boolean;
   onClose: () => void;
   activeProject: Projeto | null;
-  onProjectUpdated: (project: Projeto) => void;
+  onProjectUpdated?: (project: Projeto) => void;
 }
 
 export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
@@ -18,9 +19,19 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
   activeProject,
   onProjectUpdated,
 }) => {
+  const queryClient = useQueryClient();
+  const { data: taxBundle } = useTaxonomia();
+  const { data: fornecedores = [] } = useFornecedores();
+
+  const classes = useMemo(() => taxBundle?.arvore || [], [taxBundle]);
+  const defaultClasse = useMemo(
+    () => classes.find((c) => c.eh_diversos) || classes[0] || null,
+    [classes]
+  );
+
   const [selectedItemId, setSelectedItemId] = useState<string>('');
   const [descricao, setDescricao] = useState('');
-  const [categoria, setCategoria] = useState('Revestimento');
+  const [selectedClasseId, setSelectedClasseId] = useState<number>(0);
   const [fornecedorLoja, setFornecedorLoja] = useState('');
   const [dataCompra, setDataCompra] = useState(new Date().toISOString().split('T')[0]);
   const [quantidade, setQuantidade] = useState<number | ''>(1);
@@ -30,17 +41,30 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
   const [formaPagamento, setFormaPagamento] = useState<CompraReal['formaPagamento']>('pix');
   const [condicaoPagamento, setCondicaoPagamento] = useState<'a_vista' | 'parcelado'>('a_vista');
   const [quantidadeParcelas, setQuantidadeParcelas] = useState<number>(1);
-  const [status, setStatus] = useState<CompraReal['status']>('pago');
   const [observacoes, setObservacoes] = useState('');
   const [availableCreditos, setAvailableCreditos] = useState<CreditoFornecedor[]>([]);
   const [selectedCreditoId, setSelectedCreditoId] = useState<string>('');
   const [valorCreditoAplicar, setValorCreditoAplicar] = useState<string>('');
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (defaultClasse && !selectedClasseId) {
+      setSelectedClasseId(defaultClasse.id);
+    }
+  }, [defaultClasse, selectedClasseId]);
 
   useEffect(() => {
     if (isOpen && activeProject?.clienteId) {
-      void apiService.getCreditosCliente(activeProject.clienteId).then((list) => {
-        setAvailableCreditos(list.filter((c) => c.saldoDisponivel > 0));
-      });
+      setErrorMsg(null);
+      void apiService
+        .getCreditosCliente(activeProject.clienteId)
+        .then((list) => {
+          setAvailableCreditos(list.filter((c) => c.saldoDisponivel > 0));
+        })
+        .catch(() => {
+          setAvailableCreditos([]);
+        });
     } else {
       setAvailableCreditos([]);
       setSelectedCreditoId('');
@@ -55,10 +79,8 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
     activeProject.cenarios[0];
 
   const plannedItems: ItemProjeto[] = getActiveCompositionItems(currentScenario?.itens);
-
   const selectedCredito = availableCreditos.find((c) => c.id === selectedCreditoId) || null;
 
-  // When user selects a planned item from budget, autofill description, category, unit and expected price
   const handleItemSelect = (itemId: string) => {
     setSelectedItemId(itemId);
     if (!itemId) return;
@@ -66,7 +88,14 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
     const item = plannedItems.find((i) => i.id === itemId);
     if (item) {
       setDescricao(item.materialNome);
-      setCategoria(item.classe);
+      const matchedClasse = classes.find(
+        (c) =>
+          (item.classeId && c.id === item.classeId) ||
+          c.nome.toLowerCase() === (item.classe || '').toLowerCase()
+      );
+      if (matchedClasse) {
+        setSelectedClasseId(matchedClasse.id);
+      }
       setUnidade(item.unidade);
       setQuantidade(item.quantidadeComPerda);
       setValorTotal(item.precoTotal);
@@ -76,16 +105,17 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!descricao || valorTotal === '') {
-      alert('Por favor, informe a descrição e o valor pago.');
+    setErrorMsg(null);
+    if (!descricao.trim() || valorTotal === '') {
+      setErrorMsg('Por favor, informe a descrição e o valor pago.');
       return;
     }
 
     const qty = Number(quantidade) || 1;
     const total = Number(valorTotal);
-    const unitPrice = qty > 0 ? total / qty : total;
+    const unitPrice = qty > 0 ? Math.round((total / qty) * 100) / 100 : total;
     const creditoAbatido = selectedCredito
       ? Math.min(
           total,
@@ -94,62 +124,70 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
         )
       : 0;
 
-    // Find planned item if any for planned vs actual calculation
-    const matchedItem = plannedItems.find((i) => i.id === selectedItemId);
+    const lojaTrim = fornecedorLoja.trim() || 'Fornecedor Local';
+    const matchedForn = fornecedores.find(
+      (f) => f.nome.toLowerCase() === lojaTrim.toLowerCase()
+    );
+    const selectedClasseObj = classes.find((c) => c.id === selectedClasseId) || defaultClasse;
 
-    const updated = storageService.addRealPurchase(activeProject.id, {
-      projetoId: activeProject.id,
-      itemProjetoId: selectedItemId || undefined,
-      descricao,
-      categoria,
-      fornecedorLoja: fornecedorLoja || 'Fornecedor Local',
-      data: dataCompra,
-      quantidade: qty,
-      unidade,
-      valorUnitario: Math.round(unitPrice * 100) / 100,
-      valorTotal: total,
-      creditoUtilizado: creditoAbatido,
-      valorPlanejado: matchedItem ? matchedItem.precoTotal : total,
-      numeroNotaFiscal: numeroNotaFiscal || undefined,
-      formaPagamento,
-      condicaoPagamento,
-      quantidadeParcelas: condicaoPagamento === 'a_vista' ? 1 : Math.max(1, quantidadeParcelas),
-      status,
-      observacoes,
-    });
+    setSaving(true);
+    try {
+      await apiService.createCompraManual({
+        cliente_id: activeProject.clienteId || null,
+        projeto_macro_id: activeProject.projetoMacroId || null,
+        projeto_id: activeProject.id,
+        fornecedor_id: matchedForn ? Number(matchedForn.id) : null,
+        fornecedor_nome: matchedForn ? matchedForn.nome : lojaTrim,
+        numero_nf: numeroNotaFiscal.trim() || null,
+        data_compra: dataCompra,
+        valor_total: total,
+        forma_pagamento: formaPagamento,
+        condicao_pagamento: condicaoPagamento,
+        quantidade_parcelas: condicaoPagamento === 'a_vista' ? 1 : Math.max(1, quantidadeParcelas),
+        observacoes: observacoes.trim() || null,
+        credito_id: selectedCredito?.id || null,
+        valor_credito_aplicar: creditoAbatido > 0 ? creditoAbatido : null,
+        itens: [
+          {
+            descricao_nf: descricao.trim(),
+            qtd_comprada: qty,
+            preco_unitario_real: unitPrice,
+            unidade: unidade.trim() || 'un',
+            item_projeto_id: selectedItemId || null,
+            projeto_id: activeProject.id,
+            classe_id: selectedClasseObj?.id || null,
+            classe_classificacao: selectedClasseObj?.nome || null,
+          },
+        ],
+      });
 
-    if (updated) {
-      // Also mark item as comprado in the active scenario
-      if (matchedItem) {
-        const updatedCenarios = updated.cenarios.map((cen) => ({
-          ...cen,
-          itens: cen.itens.map((it) =>
-            it.id === matchedItem.id ? { ...it, comprado: true } : it
-          ),
-        }));
-        const finalProject = { ...updated, cenarios: updatedCenarios };
-        storageService.saveProject(finalProject);
-        onProjectUpdated(finalProject);
-      } else {
-        onProjectUpdated(updated);
-      }
+      invalidatePhaseQueries(queryClient, [activeProject.id], activeProject.clienteId);
+      void queryClient.invalidateQueries({ queryKey: ['fornecedores'] });
+      void queryClient.invalidateQueries({ queryKey: ['materiais'] });
+      onProjectUpdated?.(activeProject);
       onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.detail || err?.message || 'Falha ao salvar compra no PostgreSQL.');
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
       <div className="bg-slate-900 border border-slate-800 rounded-xl w-full max-w-xl overflow-hidden flex flex-col shadow-xl animate-in fade-in zoom-in-95 duration-200">
-        {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
           <div className="flex items-center gap-2">
             <Receipt className="w-5 h-5 text-emerald-400" />
             <div>
               <h3 className="font-bold text-white text-base">Registrar Compra Real da Obra</h3>
-              <p className="text-xs text-slate-400">Controle de desembolso e comparativo orçado x realizado</p>
+              <p className="text-xs text-slate-400">
+                Gravação direta no PostgreSQL com conciliação automática de WBS e classe
+              </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
           >
@@ -157,28 +195,51 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
           </button>
         </div>
 
-        {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          {/* Link to budget item (optional) */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">
-              Vincular a um Item do Orçamento (Opcional):
-            </label>
-            <select
-              value={selectedItemId}
-              onChange={(e) => handleItemSelect(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
-            >
-              <option value="">-- Compra avulsa / material geral / serviço --</option>
-              {plannedItems.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.materialNome} (Orçado: R$ {item.precoTotal.toFixed(2)})
-                </option>
-              ))}
-            </select>
+          {errorMsg && (
+            <div className="bg-rose-950/40 border border-rose-500/40 rounded-lg px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Vincular ao Item do Orçamento (Opcional)
+              </label>
+              <select
+                value={selectedItemId}
+                onChange={(e) => handleItemSelect(e.target.value)}
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+              >
+                <option value="">-- Compra avulsa / material geral --</option>
+                {plannedItems.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.materialNome} (R$ {item.precoTotal.toFixed(2)})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Classe Canônica *
+              </label>
+              <select
+                value={selectedClasseId || ''}
+                onChange={(e) => setSelectedClasseId(Number(e.target.value))}
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+              >
+                {classes.map((cl) => (
+                  <option key={cl.id} value={cl.id}>
+                    {cl.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          {/* Description */}
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1">
               Descrição da Aquisição / Material *
@@ -193,7 +254,6 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
             />
           </div>
 
-          {/* Fornecedor e Data */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
@@ -202,11 +262,17 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
               <input
                 type="text"
                 required
+                list="fornecedores-manual-list"
                 value={fornecedorLoja}
                 onChange={(e) => setFornecedorLoja(e.target.value)}
                 placeholder="Ex: Leroy Merlin Morumbi"
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
               />
+              <datalist id="fornecedores-manual-list">
+                {fornecedores.map((f) => (
+                  <option key={f.id} value={f.nome} />
+                ))}
+              </datalist>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
@@ -222,7 +288,6 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
             </div>
           </div>
 
-          {/* Quantidade, Unidade e Valor Total */}
           <div className="grid grid-cols-3 gap-3 bg-slate-800/40 p-3 rounded-xl border border-slate-700/60">
             <div>
               <label className="block text-[11px] font-semibold text-slate-300 mb-1">
@@ -264,11 +329,10 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
             </div>
           </div>
 
-          {/* Nota Fiscal e Forma de Pagamento */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Número NF-e / Cupom Fiscal
+                Número NF-e / Cupom
               </label>
               <input
                 type="text"
@@ -311,7 +375,7 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Condição (À vista / n vezes)
+                Condição
               </label>
               <div className="flex items-center gap-1.5">
                 <select
@@ -343,7 +407,9 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
                     max={60}
                     value={quantidadeParcelas}
                     onChange={(e) =>
-                      setQuantidadeParcelas(Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 1)))
+                      setQuantidadeParcelas(
+                        Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 1))
+                      )
                     }
                     title="Informe n vezes"
                     className="w-14 bg-slate-900 border border-amber-500/40 rounded-lg px-2 py-2 text-xs font-mono text-amber-300 text-center outline-none"
@@ -353,7 +419,6 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
             </div>
           </div>
 
-          {/* Abatimento opcional com Crédito em Loja */}
           {availableCreditos.length > 0 && (
             <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-xl p-3 space-y-2">
               <label className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
@@ -368,7 +433,10 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
                     setSelectedCreditoId(cid);
                     const cred = availableCreditos.find((c) => c.id === cid);
                     if (cred) {
-                      const cap = valorTotal !== '' ? Math.min(Number(valorTotal), cred.saldoDisponivel) : cred.saldoDisponivel;
+                      const cap =
+                        valorTotal !== ''
+                          ? Math.min(Number(valorTotal), cred.saldoDisponivel)
+                          : cred.saldoDisponivel;
                       setValorCreditoAplicar(cap.toFixed(2));
                     } else {
                       setValorCreditoAplicar('');
@@ -379,7 +447,8 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
                   <option value="">-- Não usar crédito em loja --</option>
                   {availableCreditos.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.fornecedorNome} (Doc {c.numeroNfOrigem || c.id}) — Saldo R$ {c.saldoDisponivel.toFixed(2)}
+                      {c.fornecedorNome} (Doc {c.numeroNfOrigem || c.id}) — Saldo R${' '}
+                      {c.saldoDisponivel.toFixed(2)}
                     </option>
                   ))}
                 </select>
@@ -399,7 +468,6 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
             </div>
           )}
 
-          {/* Observações */}
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1">
               Observações / Negociação
@@ -408,12 +476,11 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
               type="text"
               value={observacoes}
               onChange={(e) => setObservacoes(e.target.value)}
-              placeholder="Ex: Desconto de 5% obtido com o gerente, frete grátis."
+              placeholder="Ex: Desconto obtido no balcão, frete grátis."
               className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none"
             />
           </div>
 
-          {/* Submit */}
           <div className="pt-2 flex justify-end gap-3">
             <button
               type="button"
@@ -424,10 +491,11 @@ export const RegisterPurchaseModal: React.FC<RegisterPurchaseModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg active:scale-95 transition-all flex items-center gap-2"
+              disabled={saving}
+              className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg active:scale-95 transition-all flex items-center gap-2 disabled:opacity-50"
             >
               <Check className="w-4 h-4" />
-              Salvar Compra na Obra
+              {saving ? 'Salvando...' : 'Salvar Compra na Obra'}
             </button>
           </div>
         </form>

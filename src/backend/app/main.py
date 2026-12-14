@@ -6,6 +6,9 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.core.database import Base, engine, wait_for_db, SessionLocal
 from app.db.seed import run_seeds
+from app.db.migrations_unicas import ensure_schema_migrations as ensure_taxonomia_schema_migrations
+from app.services.taxonomia_service import ensure_taxonomia_canonica, get_classes_ordered
+from app.models.entities import Usuario, Projeto
 from app.api.router import api_router
 
 logging.basicConfig(level=logging.INFO)
@@ -54,6 +57,51 @@ def ensure_schema_migrations():
         "ALTER TABLE etapa_obra ADD COLUMN IF NOT EXISTS orcamento_previsto NUMERIC(12, 2)",
         "ALTER TABLE etapa_obra ADD COLUMN IF NOT EXISTS peso_percentual NUMERIC(5, 2)",
         "ALTER TABLE etapa_obra ADD COLUMN IF NOT EXISTS observacoes TEXT",
+        # Refatoração Gestão de Serviços & Rateio entre Fases
+        "ALTER TABLE servico_mao_obra ALTER COLUMN projeto_id DROP NOT NULL",
+        "ALTER TABLE servico_mao_obra ALTER COLUMN escopo_etapa TYPE TEXT",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS cliente_id VARCHAR(36) REFERENCES cliente(id)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS projeto_macro_id VARCHAR(36) REFERENCES projeto_macro(id)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS codigo_servico VARCHAR(30)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS titulo VARCHAR(200)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS categoria VARCHAR(50) DEFAULT 'empreitada_global'",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS regime VARCHAR(40) DEFAULT 'empreitada_fechada'",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS prestador_contato VARCHAR(120)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS cnpj_prestador VARCHAR(30)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS etapa_id VARCHAR(36)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS ambiente_id VARCHAR(36)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS unidade VARCHAR(20) DEFAULT 'vb'",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS quantidade NUMERIC(10, 2) DEFAULT 1.00",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS valor_unitario NUMERIC(12, 2) DEFAULT 0.00",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS percentual_executado INTEGER DEFAULT 0",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS data_inicio DATE",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS data_previsao_fim DATE",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS origem_documento VARCHAR(30) DEFAULT 'orcamento'",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS numero_nfse VARCHAR(60)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS chave_acesso_nfse VARCHAR(60)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS arquivo_repositorio_path TEXT",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS arquivo_hash_sha256 VARCHAR(64)",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS observacoes TEXT",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
+        "ALTER TABLE servico_mao_obra ADD COLUMN IF NOT EXISTS atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_servico_chave_acesso_nfse ON servico_mao_obra (chave_acesso_nfse) WHERE chave_acesso_nfse IS NOT NULL AND chave_acesso_nfse <> ''",
+        "ALTER TABLE pagamento_mao_obra ADD COLUMN IF NOT EXISTS descricao_parcela VARCHAR(200)",
+        "ALTER TABLE pagamento_mao_obra ADD COLUMN IF NOT EXISTS numero_nfse VARCHAR(60)",
+        "ALTER TABLE pagamento_mao_obra ADD COLUMN IF NOT EXISTS arquivo_comprovante_path TEXT",
+        # Sincronização Orçamento (WBS) x Compras por Fase
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS descricao_item VARCHAR(255)",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS fabricante_item VARCHAR(120)",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS classe_nome VARCHAR(80)",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS categoria_nome VARCHAR(100)",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS tipo_nome VARCHAR(120)",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS unidade VARCHAR(20) DEFAULT 'un'",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS loja_referencia VARCHAR(120)",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS origem_item VARCHAR(30) DEFAULT 'orcamento_base'",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS comprado_manual BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE item_projeto ADD COLUMN IF NOT EXISTS observacoes TEXT",
+        "ALTER TABLE item_compra ADD COLUMN IF NOT EXISTS classe_classificacao VARCHAR(80)",
+        "CREATE INDEX IF NOT EXISTS ix_item_compra_projeto_id ON item_compra (projeto_id)",
+        "CREATE INDEX IF NOT EXISTS ix_item_compra_item_projeto_id ON item_compra (item_projeto_id)",
     ]
     with engine.begin() as conn:
         for stmt in alter_statements:
@@ -100,6 +148,58 @@ def backfill_nf_alocacoes(db):
         db.commit()
 
 
+def backfill_servico_alocacoes(db):
+    """Garante cliente_id, titulo, alocação inicial de 100% e soma paga em todo ServicoMaoObra existente."""
+    from app.models.entities import ServicoMaoObra, ServicoAlocacaoFase, PagamentoMaoObra, Projeto
+
+    servicos = db.query(ServicoMaoObra).all()
+    changed = False
+    for s in servicos:
+        if s.projeto_id and (not s.cliente_id or not s.projeto_macro_id):
+            proj = db.query(Projeto).filter_by(id=s.projeto_id).first()
+            if proj:
+                if not s.cliente_id and proj.cliente_id:
+                    s.cliente_id = proj.cliente_id
+                    changed = True
+                if not s.projeto_macro_id and proj.projeto_macro_id:
+                    s.projeto_macro_id = proj.projeto_macro_id
+                    changed = True
+
+        if not s.titulo and s.escopo_etapa:
+            s.titulo = s.escopo_etapa[:200]
+            changed = True
+
+        if s.projeto_id:
+            has_alloc = db.query(ServicoAlocacaoFase).filter_by(servico_id=s.id).first()
+            if not has_alloc:
+                db.add(
+                    ServicoAlocacaoFase(
+                        servico_id=s.id,
+                        projeto_id=s.projeto_id,
+                        ambiente_id=s.ambiente_id,
+                        etapa_id=s.etapa_id,
+                        criterio_split="unico",
+                        percentual_alocado=100.000,
+                        valor_alocado=float(s.valor_contratado or 0),
+                        observacoes="Migração automática (100% fase original)",
+                    )
+                )
+                changed = True
+
+        pags = db.query(PagamentoMaoObra).filter_by(servico_mo_id=s.id).all()
+        if pags:
+            total_pago = round(
+                sum(float(p.valor_pago or 0) for p in pags if (p.status or "").lower().strip() == "pago"),
+                2,
+            )
+            if abs(float(s.valor_pago_acumulado or 0) - total_pago) > 0.01:
+                s.valor_pago_acumulado = total_pago
+                changed = True
+
+    if changed:
+        db.commit()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Iniciando Sistema de Obras Backend...")
@@ -109,11 +209,19 @@ async def lifespan(app: FastAPI):
     logger.info("Criando/verificando tabelas no banco de dados...")
     Base.metadata.create_all(bind=engine)
     ensure_schema_migrations()
-    # Executar seeds automáticos e backfill de alocações
+    ensure_taxonomia_schema_migrations()
+    # Bootstrap inicial exclusivamente em banco vazio (nunca sobrescreve dados existentes)
     db = SessionLocal()
     try:
-        run_seeds(db)
-        backfill_nf_alocacoes(db)
+        ensure_taxonomia_canonica(db)
+        db.commit()
+        if db.query(Usuario).count() == 0 and db.query(Projeto).count() == 0:
+            logger.info("Banco vazio detectado: executando bootstrap inicial (run_seeds)...")
+            run_seeds(db)
+            backfill_nf_alocacoes(db)
+            backfill_servico_alocacoes(db)
+        else:
+            logger.info("Banco populado detectado: seeds automáticos ignorados no startup.")
     finally:
         db.close()
     logger.info("Backend pronto para atender requisições.")
@@ -129,9 +237,10 @@ app = FastAPI(
 )
 
 # Configuração de CORS para permitir comunicação com o Frontend
+_cors_origins = [o.strip() for o in (settings.CORS_ORIGINS or "*").split(",") if o.strip()] or ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -163,21 +272,29 @@ class OCRTagResponse(BaseModel):
     coberturaPorEmbalagem: Optional[float] = None
     codigoBarras: Optional[str] = None
     loja: Optional[str] = None
-    classeSugerida: Optional[str] = "Revestimento"
-    categoriaSugerida: Optional[str] = "Piso"
-    tipoSugerido: Optional[str] = "Porcelanato"
+    classeSugerida: Optional[str] = "Materiais Diversos"
+    categoriaSugerida: Optional[str] = "Insumos Diversos de Obra"
+    tipoSugerido: Optional[str] = "Geral"
     observacoes: Optional[str] = None
     confianca: Optional[float] = 0.95
 
 
 @app.post("/api/ocr-tag", response_model=OCRTagResponse, tags=["OCR"])
 @app.post("/api/v1/ocr-tag", response_model=OCRTagResponse, tags=["OCR"])
+@app.post("/api/v2/ocr-tag", response_model=OCRTagResponse, tags=["OCR"])
 async def ocr_tag_endpoint(payload: OCRTagRequest):
     """
     Endpoint multimodal com Google Gemini para leitura de etiquetas de materiais de construção civil.
     """
     clean_base64 = re.sub(r"^data:image\/[a-zA-Z0-9+]+;base64,", "", payload.imageBase64).strip()
     mime_type = payload.mimeType or "image/jpeg"
+
+    db_classes = SessionLocal()
+    try:
+        classes_nomes = [c.nome for c in get_classes_ordered(db_classes)]
+    finally:
+        db_classes.close()
+    classes_lista_prompt = ", ".join(f'"{n}"' for n in classes_nomes)
 
     if settings.GEMINI_API_KEY and len(clean_base64) > 100:
         prompt_text = (
@@ -194,8 +311,8 @@ async def ocr_tag_endpoint(payload: OCRTagRequest):
             '  "coberturaPorEmbalagem": 1.96 (m² por caixa ou rendimento por lata ou null),\n'
             '  "codigoBarras": "Código de barras EAN-13 ou SKU ou null",\n'
             f'  "loja": "{payload.storeHint or "Loja Física"}",\n'
-            '  "classeSugerida": "Revestimento", "Marcenaria", "Elétrica", "Hidráulica", "Pintura", "Esquadrias", "Estrutura / Alvenaria", "Louças & Metais", "Climatização", ou "Iluminação",\n'
-            '  "categoriaSugerida": "Piso", "Parede", "Metais Sanitários", "Tubos e Conexões", etc,\n'
+            f'  "classeSugerida": escolha ESTRITAMENTE uma entre [{classes_lista_prompt}],\n'
+            '  "categoriaSugerida": "Piso", "Parede", "Metais Sanitários", "Tubos e Conexões", "Janelas e Venezianas", etc,\n'
             '  "tipoSugerido": "Porcelanato Polido", "Registro de Gaveta", "Tinta Acrílica", etc,\n'
             '  "observacoes": "Dados técnicos visíveis (ex: Retificado, PEI 4, Junta 1.5mm, Bivolt)",\n'
             '  "confianca": 0.95\n'

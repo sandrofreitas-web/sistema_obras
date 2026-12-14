@@ -2,17 +2,13 @@ import React from 'react';
 import {
   Briefcase,
   Plus,
-  Calendar,
   CheckCircle2,
   Clock,
   ArrowRight,
   TrendingUp,
-  Calculator,
-  FolderOpen,
   DollarSign,
   HardHat,
   ChevronRight,
-  ShieldCheck,
   Building2,
 } from 'lucide-react';
 import { Projeto } from '../types';
@@ -26,6 +22,13 @@ interface ProjectsScreenProps {
   onNavigateTab: (tab: TabType) => void;
 }
 
+const formatDateBR = (iso?: string) => {
+  if (!iso) return '—';
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) return `${match[3]}/${match[2]}/${match[1]}`;
+  return iso;
+};
+
 export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
   projects,
   activeProject,
@@ -33,17 +36,27 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
   onOpenNewProject,
   onNavigateTab,
 }) => {
-  // KPIs consolidados de todo o portfólio de obras
   const totalProjetos = projects.length;
   const emAndamento = projects.filter((p) => p.status === 'em_andamento').length;
-  const totalOrcadoGeral = projects.reduce((acc, p) => {
-    const teto = (p.orcamentoMaoObra || 0) + (p.orcamentoMateriais || 0);
-    return acc + (teto > 0 ? teto : (p.orcamentoTeto || 0));
-  }, 0);
-  const totalGastoGeral = projects.reduce((acc, p) => {
-    const gastoCompras = (p.compras || []).reduce((sum, c) => sum + c.valorTotal, 0);
-    return acc + gastoCompras;
-  }, 0);
+
+  const getProjOrcado = (p: Projeto) => {
+    const tetoComp = (p.orcamentoMaoObra || 0) + (p.orcamentoMateriais || 0);
+    return tetoComp > 0 ? tetoComp : p.orcamentoTeto || 0;
+  };
+  const getProjComprasVal = (p: Projeto) =>
+    p.totalComprasValor !== undefined
+      ? p.totalComprasValor
+      : (p.compras || []).reduce((sum, c) => sum + c.valorTotal, 0);
+  const getProjComprasCount = (p: Projeto) =>
+    p.totalComprasCount !== undefined ? p.totalComprasCount : (p.compras || []).length;
+  const getProjMaoObra = (p: Projeto) =>
+    p.totalServicosValor !== undefined && p.totalServicosValor > 0
+      ? p.totalServicosValor
+      : p.orcamentoMaoObra || 0;
+
+  const totalOrcadoGeral = projects.reduce((acc, p) => acc + getProjOrcado(p), 0);
+  const totalGastoGeral = projects.reduce((acc, p) => acc + getProjComprasVal(p), 0);
+  const totalMaoObraGeral = projects.reduce((acc, p) => acc + getProjMaoObra(p), 0);
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -61,7 +74,7 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
             Em Planejamento
           </span>
         );
-      case 'concluida':
+      case 'concluido':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-500/10 text-slate-400 border border-slate-500/20">
             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -79,48 +92,45 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16">
-      {/* Top Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 mb-1.5">
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-400/10 text-amber-400 border border-amber-400/20">
-              Portfólio Institucional ICENV
+              Portfólio PostgreSQL
             </span>
             <span className="text-xs text-slate-400 font-mono">
-              Banco Centralizado de Obras
+              Banco Unificado de Fases &amp; Obras
             </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100 tracking-tight flex items-center gap-2.5">
             <Briefcase className="w-6 h-6 text-amber-400" />
-            <span>Obras & Projetos</span>
+            <span>Obras &amp; Fases</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Gerenciamento global de obras em andamento, projetos planejados e acervo histórico físico-financeiro.
+            Gerenciamento consolidado de obras em andamento, fases planejadas e acervo físico-financeiro real.
           </p>
         </div>
 
-        {/* CTA: Criar Novo Projeto */}
         <button
           onClick={onOpenNewProject}
           className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm shadow-md shadow-amber-400/15 active:scale-95 transition-all whitespace-nowrap self-start md:self-auto"
         >
           <Plus className="w-4 h-4 stroke-[3]" />
-          <span>+ Nova Obra / Projeto</span>
+          <span>+ Nova Obra / Fase</span>
         </button>
       </div>
 
-      {/* KPI Cards do Portfólio */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider">Total de Obras</span>
+            <span className="text-xs font-bold uppercase tracking-wider">Total de Fases</span>
             <Building2 className="w-4 h-4 text-slate-400" />
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-slate-100">
-            {totalProjetos} projetos
+            {totalProjetos} fase(s)
           </div>
           <div className="text-xs text-emerald-400 mt-2 flex items-center gap-1 font-semibold">
-            <span>● {emAndamento} frente ativa em campo</span>
+            <span>● {emAndamento} frente(s) em execução</span>
           </div>
         </div>
 
@@ -129,11 +139,11 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
             <span className="text-xs font-bold uppercase tracking-wider">Orçamento Consolidado</span>
             <DollarSign className="w-4 h-4 text-blue-400" />
           </div>
-          <div className="text-2xl font-black text-blue-400">
+          <div className="text-2xl font-black text-blue-400 font-mono tabular-nums">
             R$ {totalOrcadoGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
           </div>
           <div className="text-xs text-slate-400 mt-2">
-            Investimento previsto no conjunto
+            Soma dos tetos de materiais e mão de obra
           </div>
         </div>
 
@@ -142,45 +152,43 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
             <span className="text-xs font-bold uppercase tracking-wider">Compras Faturadas (NFs)</span>
             <TrendingUp className="w-4 h-4 text-emerald-400" />
           </div>
-          <div className="text-2xl font-black text-emerald-400">
+          <div className="text-2xl font-black text-emerald-400 font-mono tabular-nums">
             R$ {totalGastoGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
           </div>
           <div className="text-xs text-slate-400 mt-2">
-            Desembolso em notas fiscais e recibos
+            Realizado líquido apurado nas alocações
           </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider">Mão de Obra Geral</span>
+            <span className="text-xs font-bold uppercase tracking-wider">Serviços &amp; Mão de Obra</span>
             <HardHat className="w-4 h-4 text-amber-400" />
           </div>
-          <div className="text-2xl font-black text-amber-400">
-            R$ 48.000,00
+          <div className="text-2xl font-black text-amber-400 font-mono tabular-nums">
+            R$ {totalMaoObraGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
           </div>
           <div className="text-xs text-slate-400 mt-2">
-            Profissional Wagner (Frentes 1 e 2)
+            Consolidado de serviços contratados / previstos
           </div>
         </div>
       </div>
 
-      {/* Grid de Cards dos Projetos */}
       <div className="space-y-4">
         <h2 className="text-sm font-bold uppercase tracking-wider text-slate-400 px-1">
-          Projetos Cadastrados no Banco Unificado
+          Fases Cadastradas no PostgreSQL
         </h2>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {projects.map((proj) => {
             const isActive = activeProject?.id === proj.id;
-            const teto = (proj.orcamentoMaoObra || 0) + (proj.orcamentoMateriais || 0);
-            const totalOrcado = teto > 0 ? teto : (proj.orcamentoTeto || 53800);
-            const totalCompras = (proj.compras || []).reduce((acc, c) => acc + c.valorTotal, 0);
-            const totalMaoObra = proj.orcamentoMaoObra || (proj.id === 'proj-icenv-pastoral' ? 32500 : 15500);
-            const totalComprometido = totalCompras + (proj.status === 'em_andamento' ? totalMaoObra : 0);
-            const percentual = totalOrcado > 0 ? Math.min((totalComprometido / totalOrcado) * 100, 100) : 0;
-            const qtdAmbientes = proj.ambientes?.length || 0;
-            const qtdCompras = proj.compras?.length || 0;
+            const totalOrcado = getProjOrcado(proj);
+            const totalCompras = getProjComprasVal(proj);
+            const totalMaoObra = getProjMaoObra(proj);
+            const totalComprometido = totalCompras + totalMaoObra;
+            const percentual =
+              totalOrcado > 0 ? Math.min((totalComprometido / totalOrcado) * 100, 100) : 0;
+            const qtdCompras = getProjComprasCount(proj);
 
             return (
               <div
@@ -192,7 +200,6 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
                 }`}
               >
                 <div>
-                  {/* Card Header */}
                   <div className="flex items-start justify-between gap-3 mb-3">
                     <div className="flex-1">
                       <div className="flex items-center gap-2 mb-1.5 flex-wrap">
@@ -202,9 +209,11 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
                             ● Obra Ativa no Workbench
                           </span>
                         )}
-                        <span className="text-xs text-slate-400 font-mono">
-                          {proj.cliente || 'ICENV 2026'}
-                        </span>
+                        {proj.codigoObra && (
+                          <span className="text-xs text-slate-400 font-mono">
+                            {proj.codigoObra}
+                          </span>
+                        )}
                       </div>
                       <h3 className="text-lg font-black text-slate-900 dark:text-slate-100 tracking-tight leading-snug">
                         {proj.nome}
@@ -212,51 +221,68 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* Descrição do Projeto */}
                   <p className="text-xs text-slate-400 line-clamp-2 mb-4 leading-relaxed">
-                    {proj.descricao}
+                    {proj.descricao || 'Sem descrição adicional registrada.'}
                   </p>
 
-                  {/* Progresso Físico-Financeiro */}
                   <div className="space-y-1.5 bg-slate-50 dark:bg-slate-800/50 p-3.5 rounded-xl border border-slate-100 dark:border-slate-800 mb-4">
                     <div className="flex justify-between items-center text-xs">
-                      <span className="text-slate-400 font-medium">Consumo Financeiro da Obra</span>
-                      <span className="font-mono font-black text-slate-200">
-                        {percentual.toFixed(1)}% ({totalComprometido.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })})
+                      <span className="text-slate-400 font-medium">
+                        Comprometimento (Materiais + Serviços)
+                      </span>
+                      <span className="font-mono font-black text-slate-200 tabular-nums">
+                        {percentual.toFixed(1)}% (
+                        {totalComprometido.toLocaleString('pt-BR', {
+                          style: 'currency',
+                          currency: 'BRL',
+                        })}
+                        )
                       </span>
                     </div>
                     <div className="w-full bg-slate-200 dark:bg-slate-700 h-2 rounded-full overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all ${
-                          percentual > 90 ? 'bg-rose-500' : percentual > 60 ? 'bg-amber-400' : 'bg-emerald-400'
+                          percentual > 90
+                            ? 'bg-rose-500'
+                            : percentual > 60
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-400'
                         }`}
                         style={{ width: `${percentual}%` }}
                       />
                     </div>
-                    <div className="flex justify-between text-[11px] text-slate-400 pt-1 font-mono">
-                      <span>Teto: {totalOrcado.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</span>
-                      <span>{qtdCompras} NFs / Pedidos Faturados</span>
+                    <div className="flex justify-between text-[11px] text-slate-400 pt-1 font-mono tabular-nums">
+                      <span>
+                        Teto:{' '}
+                        {totalOrcado.toLocaleString('pt-BR', {
+                          style: 'currency',
+                          currency: 'BRL',
+                        })}
+                      </span>
+                      <span>{qtdCompras} NFs / alocações</span>
                     </div>
                   </div>
 
-                  {/* Informações Complementares */}
                   <div className="grid grid-cols-2 gap-2 text-xs mb-4">
                     <div className="bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800/60">
-                      <span className="text-[10px] text-slate-400 uppercase font-semibold block">Início da Obra</span>
-                      <span className="font-bold text-slate-200">
-                        {proj.dataInicio || '13/10/2026'}
+                      <span className="text-[10px] text-slate-400 uppercase font-semibold block">
+                        Início da Obra
+                      </span>
+                      <span className="font-bold text-slate-200 font-mono">
+                        {formatDateBR(proj.dataInicio)}
                       </span>
                     </div>
                     <div className="bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800/60">
-                      <span className="text-[10px] text-slate-400 uppercase font-semibold block">Previsão Término</span>
-                      <span className="font-bold text-slate-200">
-                        {proj.dataPrevisao || '15/11/2026'}
+                      <span className="text-[10px] text-slate-400 uppercase font-semibold block">
+                        Previsão Término
+                      </span>
+                      <span className="font-bold text-slate-200 font-mono">
+                        {formatDateBR(proj.dataPrevisao)}
                       </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Card Actions */}
                 <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
                     <button
@@ -275,7 +301,7 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
                         onNavigateTab('execucao');
                       }}
                       className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold border border-slate-700 transition-colors"
-                      title="Ver Compras e Faturas Homologadas"
+                      title="Ver Compras e Faturas"
                     >
                       Compras ({qtdCompras})
                     </button>

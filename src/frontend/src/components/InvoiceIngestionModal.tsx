@@ -18,8 +18,11 @@ import {
   Files,
   Loader2,
   CheckCheck,
+  Wrench,
+  Package,
 } from 'lucide-react';
 import {
+  CategoriaServicoObra,
   Cliente,
   Projeto,
   NotaFiscalExtraida,
@@ -29,7 +32,6 @@ import {
   NfAlocacaoFase,
   CreditoFornecedor,
 } from '../types';
-import { storageService } from '../services/storageService';
 import { apiService } from '../services/apiService';
 import { getActiveCompositionItems } from '../utils/budgetComposition';
 
@@ -39,8 +41,10 @@ interface InvoiceIngestionModalProps {
   activeProject: Projeto | null;
   activeCliente?: Cliente | null;
   clientProjects?: Projeto[];
+  defaultDestino?: 'materiais' | 'servicos';
   onProjectUpdated: (project: Projeto) => void;
   onMultiProjectUpdated?: (projects: Projeto[]) => void;
+  onServicosCreated?: () => void;
 }
 
 type Step = 'upload' | 'processing' | 'review';
@@ -59,6 +63,9 @@ interface BatchIngestionItem {
   splitMode: 'unico' | 'percentual' | 'valor_manual' | 'por_item';
   splitPctMap: Record<string, number>;
   splitValMap: Record<string, number>;
+  destinoTipo: 'materiais' | 'servicos';
+  categoriaServico: CategoriaServicoObra;
+  statusPagamentoServico: 'pago' | 'programado' | 'pendente';
   selectedCreditoId: string;
   valorCreditoAplicar: string;
   confirmError: string | null;
@@ -91,8 +98,10 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
   activeProject,
   activeCliente,
   clientProjects,
+  defaultDestino,
   onProjectUpdated,
   onMultiProjectUpdated,
+  onServicosCreated,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -165,58 +174,6 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
     setIsConfirming(false);
   };
 
-  const simulateClientSideExtraction = (
-    file: File,
-    itemsWbs: ItemProjeto[]
-  ): NotaFiscalExtraida => {
-    const fName = file.name.toLowerCase();
-    let forn = 'Fornecedor Local';
-    let catSug = 'Materiais';
-    if (fName.includes('telhanorte')) forn = 'Telhanorte';
-    else if (fName.includes('sodimac')) forn = 'Sodimac';
-    else if (fName.includes('jer')) forn = 'JER Materiais de Construção';
-    else if (fName.includes('leroy')) forn = 'Leroy Merlin';
-    else if (fName.includes('locabem') || fName.includes('cacamba')) {
-      forn = 'Locabem Locação de Caçambas';
-      catSug = 'Mão de Obra e Serviços';
-    } else if (fName.includes('servi') || fName.includes('eletr')) {
-      forn = 'Prestador de Serviço';
-      catSug = 'Mão de Obra e Serviços';
-    }
-
-    const mockItems: ItemNotaFiscalExtraido[] = [
-      {
-        id: 'item-1',
-        descricao: `Documento faturado ref. ${file.name.replace(/\.[^/.]+$/, '')}`,
-        quantidade: 1,
-        unidade: catSug === 'Mão de Obra e Serviços' ? 'sv' : 'un',
-        valorUnitario: 0,
-        valorTotal: 0,
-        categoriaSugerida: catSug,
-        itemProjetoIdSugerido: catSug === 'Mão de Obra e Serviços' ? '' : itemsWbs[0]?.id || '',
-        itemProjetoNomeSugerido: catSug === 'Mão de Obra e Serviços' ? '' : itemsWbs[0]?.materialNome || '',
-        confiancaMatching: 0.75,
-      },
-    ];
-
-    return {
-      sucesso: true,
-      metodoExtracao: 'fallback',
-      fornecedorNome: forn,
-      cnpj: '',
-      numeroNf: `NF-${Math.floor(100000 + Math.random() * 900000)}`,
-      dataCompra: new Date().toISOString().split('T')[0],
-      valorTotal: 0,
-      valorFrete: 0,
-      valorDesconto: 0,
-      formaPagamentoSugerida: 'pix',
-      itens: mockItems,
-      confiancaGeral: 0.7,
-      observacoes: 'Documento importado no canteiro. Confira os valores antes de confirmar.',
-      arquivoNome: file.name,
-    };
-  };
-
   const extractSingleFile = async (itemId: string, file: File) => {
     updateBatchItem(itemId, (prev) => ({
       ...prev,
@@ -231,94 +188,43 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
         formData.append('projeto_id', defaultProject.id);
       }
 
-      let response: Response | null = null;
-      const apiUrls = [
-        '/api/financeiro/compras/ingest-nf',
-        `${window.location.protocol}//${window.location.hostname}:8080/api/financeiro/compras/ingest-nf`,
-        'http://localhost:8080/api/financeiro/compras/ingest-nf',
-      ];
+      const extracted = await apiService.ingestNotaFiscal(formData);
+      const formaSug = extracted.formaPagamentoSugerida || 'cartao_credito';
+      const condSug: 'a_vista' | 'parcelado' =
+        formaSug === 'cartao_credito' || formaSug === 'boleto' ? 'parcelado' : 'a_vista';
 
-      for (const url of apiUrls) {
-        try {
-          const res = await fetch(url, {
-            method: 'POST',
-            body: formData,
-          });
-          if (res.ok) {
-            response = res;
-            break;
-          }
-        } catch {
-          // Tenta próximo endpoint
-        }
-      }
+      const suggestedDestino: 'materiais' | 'servicos' =
+        defaultDestino ||
+        (extracted.tipoDocumentoSugerido === 'servicos' ? 'servicos' : 'materiais');
 
-      if (response && response.ok) {
-        const data = await response.json();
-        const formaSug = data.forma_pagamento_sugerida || 'cartao_credito';
-        const condSug: 'a_vista' | 'parcelado' =
-          formaSug === 'cartao_credito' || formaSug === 'boleto' ? 'parcelado' : 'a_vista';
-
-        const extracted: NotaFiscalExtraida = {
-          sucesso: data.sucesso,
-          metodoExtracao: data.metodo_extracao,
-          fornecedorNome: data.fornecedor_nome || 'Fornecedor Local',
-          cnpj: data.cnpj || '',
-          numeroNf: data.numero_nf || '',
-          serie: data.serie || '',
-          chaveAcesso: data.chave_acesso || '',
-          dataCompra: data.data_compra || new Date().toISOString().split('T')[0],
-          valorTotal: data.valor_total || 0,
-          valorFrete: data.valor_frete || 0,
-          valorDesconto: data.valor_desconto || 0,
-          formaPagamentoSugerida: formaSug,
-          itens: (data.itens || []).map((it: any, idx: number) => ({
-            id: it.id || `item-${idx + 1}`,
-            descricao: it.descricao || 'Item Faturado',
-            quantidade: it.quantidade || 1,
-            unidade: it.unidade || 'un',
-            valorUnitario: it.valor_unitario || 0,
-            valorTotal: it.valor_total || 0,
-            codigoProduto: it.codigo_produto,
-            ncm: it.ncm,
-            categoriaSugerida: it.categoria_sugerida || 'Materiais',
-            itemProjetoIdSugerido: it.item_projeto_id_sugerido || '',
-            itemProjetoNomeSugerido: it.item_projeto_nome_sugerido || '',
-            confiancaMatching: it.confianca_matching || 0,
-          })),
-          confiancaGeral: data.confianca_geral || 0.95,
-          observacoes: data.observacoes || '',
-          arquivoNome: file.name,
-          arquivoHashSha256: data.arquivo_hash_sha256 || undefined,
-        };
-
-        updateBatchItem(itemId, (prev) => ({
-          ...prev,
-          status: 'ready',
-          statusMessage: 'Extração concluída',
-          condicaoPagamento: condSug,
-          extractedData: extracted,
-        }));
-      } else {
-        const fallbackResult = simulateClientSideExtraction(file, projectItemsWbs);
-        updateBatchItem(itemId, (prev) => ({
-          ...prev,
-          status: 'ready',
-          statusMessage: 'Conferência assistida local (servidor indisponível)',
-          condicaoPagamento: 'a_vista',
-          extractedData: fallbackResult,
-        }));
-      }
-    } catch (err) {
-      console.error('Erro na ingestão do arquivo:', file.name, err);
-      const fallbackResult = simulateClientSideExtraction(file, projectItemsWbs);
       updateBatchItem(itemId, (prev) => ({
         ...prev,
         status: 'ready',
-        statusMessage: 'Conferência assistida local',
-        condicaoPagamento: 'a_vista',
-        extractedData: fallbackResult,
+        statusMessage: 'Extração concluída',
+        condicaoPagamento: condSug,
+        destinoTipo: suggestedDestino,
+        splitMode:
+          suggestedDestino === 'servicos' && prev.splitMode === 'por_item'
+            ? 'unico'
+            : prev.splitMode,
+        extractedData: {
+          ...extracted,
+          itens: (extracted.itens || []).map((it, idx) => ({
+            ...it,
+            id: it.id || `item-${idx + 1}`,
+          })),
+        },
       }));
+    } catch (err: any) {
+      console.error('Erro na ingestão do arquivo:', file.name, err);
+      const errMsg = err?.detail || err?.message || 'Falha ao extrair dados da nota fiscal no servidor.';
+      updateBatchItem(itemId, (prev) => ({
+        ...prev,
+        status: 'error',
+        statusMessage: errMsg,
+        confirmError: errMsg,
+      }));
+      setErrorMessage(errMsg);
     } finally {
       setStep((currStep) => (currStep === 'processing' ? 'review' : currStep));
     }
@@ -337,24 +243,40 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
       return;
     }
 
-    const createdItems: BatchIngestionItem[] = uniqueFiles.map((file, idx) => ({
-      id: `batch-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-      fileKey: getFileKey(file),
-      file,
-      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
-      status: 'queued',
-      statusMessage: 'Na fila para leitura agêntica...',
-      extractedData: createDefaultExtractedData(file.name),
-      condicaoPagamento: 'parcelado',
-      parcelas: 1,
-      splitMode: 'unico',
-      splitPctMap: defaultProject ? { [defaultProject.id]: 100 } : {},
-      splitValMap: {},
-      selectedCreditoId: '',
-      valorCreditoAplicar: '',
-      confirmError: null,
-      confirmedCompraId: null,
-    }));
+    const createdItems: BatchIngestionItem[] = uniqueFiles.map((file, idx) => {
+      const fnLow = file.name.toLowerCase();
+      const autoSrv =
+        defaultDestino === 'servicos' ||
+        fnLow.includes('nfse') ||
+        fnLow.includes('locabem') ||
+        fnLow.includes('eletr') ||
+        fnLow.includes('servi');
+      return {
+        id: `batch-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        fileKey: getFileKey(file),
+        file,
+        previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
+        status: 'queued',
+        statusMessage: 'Na fila para leitura agêntica...',
+        extractedData: createDefaultExtractedData(file.name),
+        condicaoPagamento: 'parcelado',
+        parcelas: 1,
+        splitMode: 'unico',
+        splitPctMap: defaultProject ? { [defaultProject.id]: 100 } : {},
+        splitValMap: {},
+        destinoTipo: autoSrv ? 'servicos' : 'materiais',
+        categoriaServico: fnLow.includes('locabem') || fnLow.includes('cacamb')
+          ? 'cacamba_limpeza'
+          : fnLow.includes('eletr')
+          ? 'hidraulica_eletrica'
+          : 'empreitada_global',
+        statusPagamentoServico: 'pago',
+        selectedCreditoId: '',
+        valorCreditoAplicar: '',
+        confirmError: null,
+        confirmedCompraId: null,
+      };
+    });
 
     setBatchItems((prev) => [...prev, ...createdItems]);
     setActiveBatchId((curr) => curr || createdItems[0].id);
@@ -632,6 +554,61 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
       return false;
     }
     const { criterio, alocacoes } = splitResult;
+
+    // Ramo específico para NFS-e de Serviços (Gestão de Serviços + Rateio entre Fases)
+    if (item.destinoTipo === 'servicos') {
+      const escopoTexto =
+        extractedData.itens.map((it) => it.descricao).filter(Boolean).join('; ') ||
+        extractedData.observacoes ||
+        `NFS-e ${extractedData.numeroNf || 'S/N'}`;
+      const resSrv = await apiService.confirmarNfseServico({
+        cliente_id: resolvedClienteId,
+        projeto_macro_id: defaultProject?.projetoMacroId || null,
+        projeto_id: alocacoes.length === 1 ? alocacoes[0].projetoId : null,
+        prestador_nome: extractedData.fornecedorNome,
+        cnpj_prestador: extractedData.cnpj || null,
+        numero_nfse: extractedData.numeroNf || null,
+        chave_acesso_nfse: extractedData.chaveAcesso || null,
+        arquivo_hash_sha256: extractedData.arquivoHashSha256 || null,
+        arquivo_repositorio_path: `04. Rep_NFs/Serviços/${item.file.name}`,
+        data_emissao: extractedData.dataCompra,
+        valor_total: extractedData.valorTotal,
+        titulo: `NFS-e ${extractedData.numeroNf || 'S/N'} — ${extractedData.fornecedorNome}`,
+        escopo_etapa: escopoTexto,
+        categoria: item.categoriaServico,
+        forma_pagamento: extractedData.formaPagamentoSugerida,
+        status_pagamento: item.statusPagamentoServico,
+        observacoes: extractedData.observacoes,
+        criterio_split: criterio === 'por_item' ? 'valor_manual' : criterio,
+        alocacoes: alocacoes.map((a) => ({
+          projeto_id: a.projetoId,
+          valor_alocado: a.valorAlocado,
+          percentual_alocado: a.percentualAlocado,
+        })),
+      });
+
+      if (!resSrv.ok) {
+        const errMsg = resSrv.errorDetail || 'Falha ao gravar NFS-e no módulo de Serviços.';
+        updateBatchItem(item.id, (prev) => ({
+          ...prev,
+          status: 'error',
+          confirmError: errMsg,
+        }));
+        setErrorMessage(errMsg);
+        return false;
+      }
+
+      onServicosCreated?.();
+      updateBatchItem(item.id, (prev) => ({
+        ...prev,
+        status: 'confirmed',
+        statusMessage: 'NFS-e lançada em Gestão de Serviços',
+        confirmError: null,
+        confirmedCompraId: resSrv.servico?.id || null,
+      }));
+      return true;
+    }
+
     const isSplit = alocacoes.length > 1;
     const itemCredito = availableCreditos.find((c) => c.id === selectedCreditoId) || null;
     const creditoAbatido = itemCredito
@@ -643,211 +620,69 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
       : 0;
 
     let backendCompraId: string | null = null;
-    let validationFailureMsg: string | null = null;
-
-    const confirmUrls = [
-      '/api/v2/financeiro/compras/confirm-nf',
-      '/api/financeiro/compras/confirm-nf',
-      `${window.location.protocol}//${window.location.hostname}:8080/api/v2/financeiro/compras/confirm-nf`,
-      'http://localhost:8080/api/v2/financeiro/compras/confirm-nf',
-    ];
-    for (const cUrl of confirmUrls) {
-      try {
-        const res = await fetch(cUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            cliente_id: resolvedClienteId,
-            projeto_macro_id: defaultProject?.projetoMacroId || null,
-            projeto_id: defaultProject?.id || null,
-            fornecedor_nome: extractedData.fornecedorNome,
-            cnpj: extractedData.cnpj,
-            numero_nf: extractedData.numeroNf,
-            chave_acesso: extractedData.chaveAcesso || null,
-            arquivo_hash_sha256: extractedData.arquivoHashSha256 || null,
-            arquivo_repositorio_path: item.file.name,
-            data_compra: extractedData.dataCompra,
-            valor_total: extractedData.valorTotal,
-            valor_frete: extractedData.valorFrete || 0,
-            valor_desconto_geral: extractedData.valorDesconto || 0,
-            forma_pagamento: extractedData.formaPagamentoSugerida,
-            condicao_pagamento: condicaoPagamento,
-            quantidade_parcelas: condicaoPagamento === 'a_vista' ? 1 : Math.max(1, parcelas),
-            observacoes: extractedData.observacoes,
-            criterio_split: criterio,
-            credito_id: selectedCreditoId || null,
-            valor_credito_aplicar: creditoAbatido > 0 ? creditoAbatido : null,
-            alocacoes: alocacoes.map((a) => ({
-              projeto_id: a.projetoId,
-              valor_alocado: a.valorAlocado,
-              percentual_alocado: a.percentualAlocado,
-            })),
-            itens: extractedData.itens.map((it) => ({
-              ...it,
-              projeto_id_destino: it.projetoIdDestino || defaultProject?.id || null,
-            })),
-          }),
-        });
-        if (res.ok) {
-          const json = await res.json();
-          backendCompraId = json.compra_id || null;
-          break;
-        }
-        if (res.status === 400 || res.status === 409 || res.status === 422) {
-          const errJson = await res.json().catch(() => null);
-          validationFailureMsg =
-            errJson?.detail || `Erro de validação ao gravar NF (${res.status}).`;
-          break;
-        }
-      } catch {
-        // Tenta próximo endpoint
-      }
-    }
-
-    if (validationFailureMsg) {
+    try {
+      const json = await apiService.confirmarNotaFiscal({
+        cliente_id: resolvedClienteId,
+        projeto_macro_id: defaultProject?.projetoMacroId || null,
+        projeto_id: defaultProject?.id || null,
+        fornecedor_nome: extractedData.fornecedorNome,
+        cnpj: extractedData.cnpj,
+        numero_nf: extractedData.numeroNf,
+        chave_acesso: extractedData.chaveAcesso || null,
+        arquivo_hash_sha256: extractedData.arquivoHashSha256 || null,
+        arquivo_repositorio_path: item.file.name,
+        data_compra: extractedData.dataCompra,
+        valor_total: extractedData.valorTotal,
+        valor_frete: extractedData.valorFrete || 0,
+        valor_desconto_geral: extractedData.valorDesconto || 0,
+        forma_pagamento: extractedData.formaPagamentoSugerida,
+        condicao_pagamento: condicaoPagamento,
+        quantidade_parcelas: condicaoPagamento === 'a_vista' ? 1 : Math.max(1, parcelas),
+        observacoes: extractedData.observacoes,
+        criterio_split: criterio,
+        credito_id: selectedCreditoId || null,
+        valor_credito_aplicar: creditoAbatido > 0 ? creditoAbatido : null,
+        alocacoes: alocacoes.map((a) => ({
+          projeto_id: a.projetoId,
+          valor_alocado: a.valorAlocado,
+          percentual_alocado: a.percentualAlocado,
+        })),
+        itens: extractedData.itens.map((it) => ({
+          ...it,
+          projeto_id_destino: it.projetoIdDestino || defaultProject?.id || null,
+        })),
+      });
+      backendCompraId = json?.compra_id || null;
+    } catch (err: any) {
+      const failureMsg =
+        err?.detail || err?.message || 'Erro ao confirmar e gravar Nota Fiscal no PostgreSQL.';
       updateBatchItem(item.id, (prev) => ({
         ...prev,
         status: 'error',
-        confirmError: validationFailureMsg,
+        confirmError: failureMsg,
       }));
-      setErrorMessage(validationFailureMsg);
+      setErrorMessage(failureMsg);
       return false;
     }
 
-    // 2. Persistência local garantida no storageService (para todas as fases alocadas)
-    const sharedCompraId =
-      backendCompraId || `compra-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    const updatedList: Projeto[] = [];
-
-    for (const al of alocacoes) {
-      const targetProj = storageService.getProjects().find((p) => p.id === al.projetoId);
-      if (!targetProj) continue;
-
-      const novaCompraAlocada: CompraReal = {
-        id: sharedCompraId,
-        clienteId: targetProj.clienteId,
-        projetoId: al.projetoId,
-        descricao: `NF ${extractedData.numeroNf || 'S/N'} • ${extractedData.fornecedorNome} (${extractedData.itens.length} itens)`,
-        categoria: extractedData.itens[0]?.categoriaSugerida || 'Materiais',
-        fornecedorLoja: extractedData.fornecedorNome,
-        data: extractedData.dataCompra,
-        quantidade: extractedData.itens.reduce((acc, it) => acc + (it.quantidade || 1), 0),
-        unidade: 'un',
-        valorUnitario: al.valorAlocado,
-        valorTotal: al.valorAlocado,
-        valorTotalNf: extractedData.valorTotal,
-        creditoUtilizado: creditoAbatido,
-        valorAlocado: al.valorAlocado,
-        percentualAlocado: al.percentualAlocado,
-        fatorRateio: extractedData.valorTotal > 0 ? al.valorAlocado / extractedData.valorTotal : 1,
-        isSplit,
-        alocacoes,
-        valorPlanejado: al.valorAlocado,
-        numeroNotaFiscal: extractedData.numeroNf || undefined,
-        formaPagamento: extractedData.formaPagamentoSugerida,
-        condicaoPagamento,
-        quantidadeParcelas: condicaoPagamento === 'a_vista' ? 1 : Math.max(1, parcelas),
-        status: 'pago',
-        observacoes: extractedData.observacoes,
-        chaveAcesso: extractedData.chaveAcesso,
-        valorFrete: extractedData.valorFrete,
-        valorDesconto: extractedData.valorDesconto,
-        itensFaturados: extractedData.itens,
-      };
-
-      const projComCompra: Projeto = {
-        ...targetProj,
-        compras: [
-          novaCompraAlocada,
-          ...(targetProj.compras || []).filter((c) => c.id !== sharedCompraId),
-        ],
-        atualizadoEm: new Date().toISOString(),
-      };
-      storageService.saveProject(projComCompra);
-      updatedList.push(projComCompra);
-    }
-
-    const updatedProject =
-      (defaultProject && updatedList.find((p) => p.id === defaultProject.id)) ||
-      storageService.getActiveProject();
-
-    if (updatedProject) {
-      const matchedMap = new Map<string, ItemNotaFiscalExtraido>();
-      extractedData.itens.forEach((it) => {
-        if (it.itemProjetoIdSugerido) {
-          matchedMap.set(it.itemProjetoIdSugerido, it);
-        }
-      });
-
-      const updatedCenarios = updatedProject.cenarios.map((cen) => {
-        const itensAtualizados = cen.itens.map((it) => {
-          const nfItem = matchedMap.get(it.id);
-          if (nfItem) {
-            return {
-              ...it,
-              comprado: true,
-              lojaReferencia: extractedData.fornecedorNome || it.lojaReferencia,
-              precoUnitario: nfItem.valorUnitario > 0 ? nfItem.valorUnitario : it.precoUnitario,
-              precoTotal: nfItem.valorTotal > 0 ? nfItem.valorTotal : it.precoTotal,
-              quantidadeComPerda: nfItem.quantidade > 0 ? nfItem.quantidade : it.quantidadeComPerda,
-              observacoes: `Comprado via NF ${extractedData.numeroNf || 'S/N'} (${extractedData.fornecedorNome}). ${it.observacoes || ''}`.trim(),
-            };
-          }
-          return it;
-        });
-
-        const unlinkedNfItems = extractedData.itens.filter((it) => !it.itemProjetoIdSugerido);
-        const novosItensWbs: ItemProjeto[] = unlinkedNfItems.map((it, idx) => ({
-          id: `item-nf-${Date.now()}-${idx}`,
-          ambienteId: cen.itens[0]?.ambienteId || 'amb-pastoral',
-          cenarioId: cen.id,
-          materialId: `mat-nf-${Date.now()}-${idx}`,
-          materialNome: it.descricao,
-          fabricante: extractedData.fornecedorNome,
-          classe: (it.categoriaSugerida as any) || 'Bruto / Estrutura',
-          categoria: it.categoriaSugerida || 'Básicos de Obra',
-          tipo: it.descricao,
-          unidade: it.unidade || 'un',
-          quantidadeBase: it.quantidade,
-          perdaTecnicaPercent: 0,
-          quantidadeComPerda: it.quantidade,
-          precoUnitario: it.valorUnitario,
-          precoTotal: it.valorTotal,
-          lojaReferencia: extractedData.fornecedorNome,
-          observacoes: `NF ${extractedData.numeroNf || 'S/N'} (${extractedData.fornecedorNome}).`,
-          comprado: true,
-        }));
-
-        const totalItens = [...itensAtualizados, ...novosItensWbs];
-        const novoTotalEstimado = totalItens.reduce((sum, x) => sum + (x.precoTotal || 0), 0);
-
-        return {
-          ...cen,
-          itens: totalItens,
-          totalEstimado: novoTotalEstimado,
-        };
-      });
-
-      const finalProject = { ...updatedProject, cenarios: updatedCenarios };
-      storageService.saveProject(finalProject);
-      onProjectUpdated(finalProject);
-    }
-    if (onMultiProjectUpdated && updatedList.length > 0) {
-      onMultiProjectUpdated(updatedList);
+    if (onMultiProjectUpdated) {
+      onMultiProjectUpdated([]);
+    } else if (defaultProject) {
+      onProjectUpdated(defaultProject);
     }
 
     if (resolvedClienteId) {
       void apiService.getCreditosCliente(resolvedClienteId).then((list) => {
         setAvailableCreditos(list.filter((c) => c.saldoDisponivel > 0));
-      });
+      }).catch(() => {});
     }
 
     updateBatchItem(item.id, (prev) => ({
       ...prev,
       status: 'confirmed',
-      statusMessage: 'Lançada no caixa da obra',
+      statusMessage: 'Lançada no PostgreSQL',
       confirmError: null,
-      confirmedCompraId: sharedCompraId,
+      confirmedCompraId: backendCompraId || undefined,
     }));
 
     return true;
@@ -1202,6 +1037,87 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
                     </span>
                   </div>
 
+                  {/* Seletor de Destino: Materiais vs Serviços (NFS-e) */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400 font-bold">
+                        Destino no Repositório:
+                      </span>
+                      <div className="inline-flex bg-slate-950 p-1 rounded-lg border border-slate-800 gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveItem((prev) => ({ ...prev, destinoTipo: 'materiais' }))
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-bold transition-colors ${
+                            activeItem.destinoTipo === 'materiais'
+                              ? 'bg-amber-400 text-slate-950'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <Package className="w-3.5 h-3.5" />
+                          Materiais (Compras &amp; NFs)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveItem((prev) => ({
+                              ...prev,
+                              destinoTipo: 'servicos',
+                              splitMode: prev.splitMode === 'por_item' ? 'unico' : prev.splitMode,
+                            }))
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-bold transition-colors ${
+                            activeItem.destinoTipo === 'servicos'
+                              ? 'bg-sky-400 text-slate-950'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <Wrench className="w-3.5 h-3.5" />
+                          Serviços (NFS-e → Gestão de Serviços)
+                        </button>
+                      </div>
+                    </div>
+
+                    {activeItem.destinoTipo === 'servicos' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={activeItem.categoriaServico}
+                          onChange={(e) =>
+                            updateActiveItem((prev) => ({
+                              ...prev,
+                              categoriaServico: e.target.value as CategoriaServicoObra,
+                            }))
+                          }
+                          className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-sky-200 outline-none"
+                        >
+                          <option value="hidraulica_eletrica">Hidráulica &amp; Elétrica</option>
+                          <option value="cacamba_limpeza">Caçamba &amp; Limpeza</option>
+                          <option value="empreitada_global">Empreitada Global</option>
+                          <option value="demolicao_civil">Demolição &amp; Civil</option>
+                          <option value="pintura">Pintura</option>
+                          <option value="marmoraria">Marmoraria</option>
+                          <option value="gesso_drywall">Gesso &amp; Drywall</option>
+                          <option value="aditivo_extra">Aditivo / Extra</option>
+                        </select>
+                        <select
+                          value={activeItem.statusPagamentoServico}
+                          onChange={(e) =>
+                            updateActiveItem((prev) => ({
+                              ...prev,
+                              statusPagamentoServico: e.target.value as 'pago' | 'programado' | 'pendente',
+                            }))
+                          }
+                          className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-emerald-300 outline-none"
+                        >
+                          <option value="pago">Pagamento: Pago</option>
+                          <option value="programado">Pagamento: Programado</option>
+                          <option value="pendente">Pagamento: Pendente</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
                   {/* Grid de Metadados Principais da NF */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-900/40 p-4 rounded-xl border border-slate-800/80 text-xs">
                     {/* Fornecedor */}
@@ -1380,8 +1296,8 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Abatimento com Crédito em Loja */}
-                  {availableCreditos.length > 0 && (
+                  {/* Abatimento com Crédito em Loja (apenas Materiais) */}
+                  {activeItem.destinoTipo === 'materiais' && availableCreditos.length > 0 && (
                     <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-xl p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
@@ -1462,7 +1378,9 @@ export const InvoiceIngestionModal: React.FC<InvoiceIngestionModalProps> = ({
                             { id: 'unico', label: '100% Obra Ativa' },
                             { id: 'percentual', label: 'Split %' },
                             { id: 'valor_manual', label: 'Split R$' },
-                            { id: 'por_item', label: 'Por Item' },
+                            ...(activeItem.destinoTipo === 'materiais'
+                              ? [{ id: 'por_item', label: 'Por Item' }]
+                              : []),
                           ].map((opt) => (
                             <button
                               key={opt.id}

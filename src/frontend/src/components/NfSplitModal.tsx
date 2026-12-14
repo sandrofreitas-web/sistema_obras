@@ -265,6 +265,8 @@ export const NfSplitModal: React.FC<NfSplitModalProps> = ({
         finalAllocations
       );
       onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.detail || err?.message || 'Não foi possível salvar o rateio no servidor.');
     } finally {
       setSaving(false);
     }

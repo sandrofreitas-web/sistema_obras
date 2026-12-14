@@ -15,18 +15,20 @@ import {
   Search,
   Store,
   X,
+  Wrench,
 } from 'lucide-react';
-import { Cliente, CompraReal, NfAlocacaoFase, Projeto } from '../types';
+import { Cliente, CompraReal, NfAlocacaoFase, Projeto, ServicoAlocacaoFase } from '../types';
 import { NfItensExpandPanel } from './NfItensExpandPanel';
 import {
   apiService,
-  RepositorioNfClienteResponse,
   RepositorioScanResponse,
 } from '../services/apiService';
 import { PaymentConditionControl } from './PaymentConditionControl';
 import { NfSplitModal, NfSplitTarget } from './NfSplitModal';
+import { ServiceSplitModal, ServiceSplitTarget } from './ServiceSplitModal';
 import { CondicaoPagamento } from '../utils/paymentSchedule';
 import { TabType } from './Navigation';
+import { useRepositorioNfs } from '../hooks/useObraQueries';
 
 interface NfRepositoryScreenProps {
   clientes: Cliente[];
@@ -51,7 +53,7 @@ interface NfRepositoryScreenProps {
   onOpenDevolucaoModal?: (compra: CompraReal, itemCompraId?: string) => void;
   onChangeItemFase?: (compra: CompraReal, itemCompraId: string, projetoId: string) => Promise<void> | void;
   onCreditoApplied?: () => void;
-  refreshSignal?: number;
+  onServicosChanged?: () => void;
 }
 
 const formatBRL = (val: number) =>
@@ -68,16 +70,21 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
   onOpenDevolucaoModal,
   onChangeItemFase,
   onCreditoApplied,
-  refreshSignal = 0,
+  onServicosChanged,
 }) => {
   const [selectedClienteId, setSelectedClienteId] = useState<string>(
     activeClienteId || clientes[0]?.id || ''
   );
-  const [repoData, setRepoData] = useState<RepositorioNfClienteResponse | null>(null);
-  const [loading, setLoading] = useState(false);
+  const repoQuery = useRepositorioNfs(selectedClienteId);
+  const repoData = repoQuery.data || null;
+  const loading = repoQuery.isFetching;
+
   const [scanResult, setScanResult] = useState<RepositorioScanResponse | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [splitTarget, setSplitTarget] = useState<NfSplitTarget | null>(null);
+  const [serviceSplitTarget, setServiceSplitTarget] = useState<ServiceSplitTarget | null>(null);
+  const [repoTab, setRepoTab] = useState<'materiais' | 'servicos' | 'todos'>('materiais');
   const [applyTargetMap, setApplyTargetMap] = useState<Record<string, string>>({});
   const [applyingCreditoId, setApplyingCreditoId] = useState<string | null>(null);
   const [expandedCompraIds, setExpandedCompraIds] = useState<Record<string, boolean>>({});
@@ -100,35 +107,29 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
     }
   }, [clientes, activeClienteId, selectedClienteId]);
 
-  const loadRepository = async (cliId: string) => {
-    if (!cliId) return;
-    setLoading(true);
-    try {
-      const data = await apiService.getRepositorioNfsCliente(cliId);
-      setRepoData(data);
-    } finally {
-      setLoading(false);
-    }
+  const loadRepository = async (_cliId?: string) => {
+    await repoQuery.refetch();
   };
 
   useEffect(() => {
-    void loadRepository(selectedClienteId);
     setScanResult(null);
+    setActionError(null);
     setFornecedorFilter('todos');
     setFaseFilter('todas');
     setSearchTerm('');
-  }, [selectedClienteId, refreshSignal]);
+  }, [selectedClienteId]);
 
   const handleAplicarCredito = async (creditoId: string) => {
     const compraDestinoId = applyTargetMap[creditoId];
     if (!compraDestinoId) return;
     setApplyingCreditoId(creditoId);
+    setActionError(null);
     try {
-      const res = await apiService.aplicarCreditoEmCompra(creditoId, compraDestinoId);
-      if (res) {
-        await loadRepository(selectedClienteId);
-        onCreditoApplied?.();
-      }
+      await apiService.aplicarCreditoEmCompra(creditoId, compraDestinoId);
+      await repoQuery.refetch();
+      onCreditoApplied?.();
+    } catch (err: any) {
+      setActionError(err?.detail || err?.message || 'Falha ao aplicar crédito na compra.');
     } finally {
       setApplyingCreditoId(null);
     }
@@ -139,96 +140,24 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
     [obras, selectedClienteId]
   );
 
-  // Fallback offline a partir do cache local caso a API não responda
-  const notasUnicas = useMemo(() => {
-    if (repoData) return repoData.notas_fiscais;
-    const seen = new Map<string, any>();
-    obrasCliente.forEach((obra) => {
-      (obra.compras || []).forEach((c) => {
-        if (!seen.has(c.id)) {
-          seen.set(c.id, {
-            id: c.id,
-            cliente_id: selectedClienteId,
-            projeto_id: obra.id,
-            fornecedor_id: 0,
-            fornecedor_nome: c.fornecedorLoja,
-            numero_nf: c.numeroNotaFiscal,
-            tipo_documento: c.tipoDocumento || 'compra',
-            status_fiscal: c.statusFiscal || 'ativa',
-            credito_utilizado: c.creditoUtilizado || 0,
-            compra_origem_id: c.compraOrigemId || null,
-            data_compra: c.data,
-            valor_total: c.valorTotalNf ?? c.valorTotal,
-            valor_total_nf: c.valorTotalNf ?? c.valorTotal,
-            valor_desembolso_liquido:
-              c.tipoDocumento === 'devolucao_credito'
-                ? 0
-                : Math.max(0, (c.valorTotalNf ?? c.valorTotal) - (c.creditoUtilizado || 0)),
-            is_split: Boolean(c.isSplit || (c.alocacoes && c.alocacoes.length > 1)),
-            alocacao_pendente: false,
-            saldo_nao_alocado: 0,
-            forma_pagamento: c.formaPagamento,
-            condicao_pagamento: c.condicaoPagamento || 'a_vista',
-            quantidade_parcelas: c.quantidadeParcelas || 1,
-            alocacoes: (c.alocacoes || [
-              {
-                projetoId: obra.id,
-                projetoNome: obra.nome,
-                codigoObra: obra.codigoObra,
-                criterioSplit: 'unico',
-                percentualAlocado: 100,
-                valorAlocado: c.valorTotal,
-              },
-            ]).map((a) => ({
-              id: a.id || a.projetoId,
-              compra_id: c.id,
-              projeto_id: a.projetoId,
-              projeto_nome: a.projetoNome || obra.nome,
-              codigo_obra: a.codigoObra || obra.codigoObra,
-              criterio_split: a.criterioSplit,
-              percentual_alocado: a.percentualAlocado,
-              valor_alocado: a.valorAlocado,
-            })),
-            itens: (c.itensFaturados || []).map((it, idx) => ({
-              id: it.id || `loc-${idx}`,
-              material_id: '',
-              descricao: it.descricao,
-              qtd_comprada: it.quantidade,
-              preco_unitario_real: it.valorUnitario,
-              subtotal: it.valorTotal,
-              projeto_id: it.projetoIdDestino || obra.id,
-            })),
-            parcelas: [],
-          });
-        }
-      });
-    });
-    return Array.from(seen.values());
-  }, [repoData, obrasCliente, selectedClienteId]);
+  const notasUnicas = useMemo(() => repoData?.notas_fiscais || [], [repoData]);
 
-  const resumo = useMemo(() => {
-    if (repoData) return repoData.resumo;
-    const totalCompras = notasUnicas.reduce((acc, n) => acc + Number(n.valor_total_nf || 0), 0);
-    return {
-      total_nfs: notasUnicas.length,
-      valor_total_compras: totalCompras,
-      valor_devolucoes: 0,
-      valor_liquido: totalCompras,
-      nfs_rateadas: notasUnicas.filter((n) => n.is_split).length,
-      nfs_pendentes_alocacao: 0,
-    };
-  }, [repoData, notasUnicas]);
+  const resumo = useMemo(
+    () =>
+      repoData?.resumo || {
+        total_nfs: 0,
+        valor_total_compras: 0,
+        valor_devolucoes: 0,
+        valor_liquido: 0,
+        nfs_rateadas: 0,
+        nfs_pendentes_alocacao: 0,
+        total_nfse_servicos: 0,
+        valor_total_servicos_nfse: 0,
+      },
+    [repoData]
+  );
 
-  const totaisPorFase = useMemo(() => {
-    if (repoData) return repoData.totais_por_fase;
-    return obrasCliente.map((o) => ({
-      projeto_id: o.id,
-      codigo_obra: o.codigoObra,
-      nome: o.nome,
-      status: o.status,
-      total_alocado: (o.compras || []).reduce((acc, c) => acc + Number(c.valorTotal || 0), 0),
-    }));
-  }, [repoData, obrasCliente]);
+  const totaisPorFase = useMemo(() => repoData?.totais_por_fase || [], [repoData]);
 
   // Lista única de fornecedores com contagem de NFs para o filtro
   const fornecedoresOptions = useMemo(() => {
@@ -273,6 +202,34 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
     [notasFiltradas]
   );
 
+  const notasServicos = useMemo(() => repoData?.notas_servicos || [], [repoData]);
+
+  const notasServicosFiltradas = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return notasServicos.filter((ns: any) => {
+      if (faseFilter !== 'todas') {
+        const hasPhase = (ns.alocacoes || []).some((a: any) => a.projeto_id === faseFilter);
+        if (!hasPhase) return false;
+      }
+      if (q) {
+        const hay = `${ns.prestador_nome || ''} ${ns.numero_nfse || ''} ${ns.titulo || ''} ${
+          ns.escopo_etapa || ''
+        } ${ns.arquivo_repositorio_path || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [notasServicos, faseFilter, searchTerm]);
+
+  const totalServicosNfseFiltrado = useMemo(
+    () =>
+      notasServicosFiltradas.reduce(
+        (acc: number, ns: any) => acc + Number(ns.valor_contratado_total ?? ns.valor_contratado ?? 0),
+        0
+      ),
+    [notasServicosFiltradas]
+  );
+
   const hasActiveFilter =
     fornecedorFilter !== 'todos' || faseFilter !== 'todas' || searchTerm.trim() !== '';
 
@@ -287,9 +244,12 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
   const handleScanFolder = async () => {
     if (!selectedClienteId) return;
     setScanning(true);
+    setActionError(null);
     try {
       const res = await apiService.scanRepositorioNfsCliente(selectedClienteId);
       setScanResult(res);
+    } catch (err: any) {
+      setActionError(err?.detail || err?.message || 'Erro ao escanear pasta do cliente.');
     } finally {
       setScanning(false);
     }
@@ -299,13 +259,40 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
 
   return (
     <div className="space-y-4 max-w-7xl mx-auto pb-16">
+      {(repoQuery.isError || actionError) && (
+        <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+            <span>
+              {actionError ||
+                (repoQuery.error as any)?.detail ||
+                (repoQuery.error as any)?.message ||
+                'Falha ao carregar repositório de NFs do servidor.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setActionError(null);
+              void repoQuery.refetch();
+            }}
+            className="px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-bold text-[11px]"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      )}
       {/* Cabeçalho Plano (sem card) */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-3 border-b border-white/[0.06]">
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500">
             <span>{selectedClienteObj?.nome || 'Cliente'}</span>
             <span>·</span>
-            <span className="tabular-nums">{resumo.total_nfs} NFs</span>
+            <span className="tabular-nums">{resumo.total_nfs} Materiais</span>
+            <span>·</span>
+            <span className="tabular-nums text-sky-400">
+              {resumo.total_nfse_servicos ?? notasServicos.length} NFS-e Serviços
+            </span>
             {resumo.nfs_rateadas > 0 && (
               <>
                 <span>·</span>
@@ -322,17 +309,28 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mt-1">
-            <h1 className="text-xl font-bold text-white tracking-tight">Notas Fiscais</h1>
+            <h1 className="text-xl font-bold text-white tracking-tight">
+              Repositório de NFs (Materiais &amp; Serviços)
+            </h1>
             <div className="flex items-baseline gap-2 font-mono tabular-nums">
               <span className="text-lg font-semibold text-amber-400">
                 R$ {formatBRL(resumo.valor_liquido)}
               </span>
               <span className="text-[11px] text-slate-500">
-                líquido
+                materiais
                 {resumo.valor_devolucoes > 0
                   ? ` (devoluções: R$ ${formatBRL(resumo.valor_devolucoes)})`
                   : ''}
               </span>
+              {(resumo.valor_total_servicos_nfse ?? 0) > 0 && (
+                <>
+                  <span className="text-slate-600">+</span>
+                  <span className="text-sm font-semibold text-sky-400">
+                    R$ {formatBRL(resumo.valor_total_servicos_nfse || 0)}
+                  </span>
+                  <span className="text-[11px] text-slate-500">serviços NFS-e</span>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -571,25 +569,47 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
           </div>
 
           {scanResult.arquivos.length > 0 && (
-            <div className="overflow-x-auto max-h-52 overflow-y-auto border border-white/[0.06] rounded-lg">
+            <div className="overflow-x-auto max-h-60 overflow-y-auto border border-white/[0.06] rounded-lg">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-[#060911] text-slate-500 font-mono text-[10px] uppercase sticky top-0">
                   <tr>
+                    <th className="py-2 px-3">Subpasta</th>
                     <th className="py-2 px-3">Arquivo</th>
                     <th className="py-2 px-3">SHA-256</th>
-                    <th className="py-2 px-3">NF Vinculada</th>
+                    <th className="py-2 px-3">Documento Vinculado</th>
                     <th className="py-2 px-3 text-center">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.05]">
                   {scanResult.arquivos.map((arq) => (
                     <tr key={arq.caminho} className="hover:bg-white/[0.02]">
-                      <td className="py-1.5 px-3 font-medium text-slate-200">{arq.nome_arquivo}</td>
+                      <td className="py-1.5 px-3">
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[10px] border ${
+                            arq.tipo_pasta === 'servicos'
+                              ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                              : arq.tipo_pasta === 'materiais'
+                              ? 'bg-amber-400/10 text-amber-300 border-amber-400/30'
+                              : 'bg-white/[0.04] text-slate-400 border-white/[0.08]'
+                          }`}
+                        >
+                          {arq.tipo_pasta === 'servicos'
+                            ? 'Serviços'
+                            : arq.tipo_pasta === 'materiais'
+                            ? 'Materiais'
+                            : 'Raiz'}
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-3 font-medium text-slate-200">
+                        {arq.caminho_relativo || arq.nome_arquivo}
+                      </td>
                       <td className="py-1.5 px-3 font-mono text-[10px] text-slate-500">
                         {arq.sha256.slice(0, 12)}…
                       </td>
                       <td className="py-1.5 px-3 font-mono text-amber-300 tabular-nums">
-                        {arq.numero_nf
+                        {arq.numero_nfse
+                          ? `NFS-e ${arq.numero_nfse} (R$ ${formatBRL(arq.valor_total || 0)})`
+                          : arq.numero_nf
                           ? `NF ${arq.numero_nf} (R$ ${formatBRL(arq.valor_total || 0)})`
                           : '—'}
                       </td>
@@ -617,7 +637,182 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
         </div>
       )}
 
-      {/* Tabela Principal de NFs com Barra de Filtros (Fornecedor, Fase, Busca) */}
+      {/* Seletor Segmentado: Materiais × Serviços (NFS-e) × Todos */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex bg-[#090d16] p-1 rounded-xl border border-white/[0.06] gap-1 text-xs">
+          <button
+            type="button"
+            onClick={() => setRepoTab('materiais')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold transition-colors ${
+              repoTab === 'materiais'
+                ? 'bg-amber-400 text-slate-950'
+                : 'text-slate-300 hover:bg-white/[0.04]'
+            }`}
+          >
+            <Package className="w-3.5 h-3.5" />
+            <span>Materiais ({notasUnicas.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRepoTab('servicos')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold transition-colors ${
+              repoTab === 'servicos'
+                ? 'bg-sky-400 text-slate-950'
+                : 'text-slate-300 hover:bg-white/[0.04]'
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Serviços / NFS-e ({notasServicos.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRepoTab('todos')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold transition-colors ${
+              repoTab === 'todos'
+                ? 'bg-white text-slate-950'
+                : 'text-slate-300 hover:bg-white/[0.04]'
+            }`}
+          >
+            <span>Todos ({notasUnicas.length + notasServicos.length})</span>
+          </button>
+        </div>
+
+        {(repoTab === 'servicos' || repoTab === 'todos') && notasServicos.length > 0 && (
+          <div className="text-[11px] font-mono text-sky-300 tabular-nums">
+            NFS-e Serviços: <strong>R$ {formatBRL(totalServicosNfseFiltrado)}</strong>
+          </div>
+        )}
+      </div>
+
+      {/* Tabela de NFS-e de Serviços (quando aba Serviços ou Todos) */}
+      {(repoTab === 'servicos' || repoTab === 'todos') && (
+        <div className="rounded-xl bg-[#090d16] border border-sky-500/20 overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center justify-between gap-2 bg-[#060911]/60">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-sky-300 font-bold flex items-center gap-1.5">
+              <Wrench className="w-3.5 h-3.5" />
+              Notas Fiscais de Serviço (04. Rep_NFs/Serviços) · {notasServicosFiltradas.length}
+            </span>
+            {obrasCliente[0] && (
+              <button
+                type="button"
+                onClick={() => onSelectObraAndNavigate(obrasCliente[0].id, 'servicos')}
+                className="text-[11px] font-semibold text-sky-300 hover:text-sky-200"
+              >
+                Abrir Gestão de Serviços ↗
+              </button>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-white/[0.06] text-[10px] font-mono font-semibold text-slate-500 uppercase tracking-wider">
+                  <th className="py-2.5 px-3">Data</th>
+                  <th className="py-2.5 px-3">Prestador / Serviço</th>
+                  <th className="py-2.5 px-3">NFS-e / Arquivo</th>
+                  <th className="py-2.5 px-3">Fase / Split</th>
+                  <th className="py-2.5 px-3 text-right">Valor</th>
+                  <th className="py-2.5 px-3 text-center">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05] text-xs">
+                {notasServicosFiltradas.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-500">
+                      Nenhuma NFS-e de serviço encontrada neste filtro.
+                    </td>
+                  </tr>
+                ) : (
+                  notasServicosFiltradas.map((ns: any) => {
+                    const isSplit = Boolean(ns.is_split || (ns.alocacoes && ns.alocacoes.length > 1));
+                    const valTotal = Number(ns.valor_contratado_total ?? ns.valor_contratado ?? 0);
+                    return (
+                      <tr key={ns.id} className="hover:bg-white/[0.025]">
+                        <td className="py-2.5 px-3 font-mono text-slate-400 whitespace-nowrap tabular-nums">
+                          {ns.data_inicio || '—'}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold text-white">{ns.prestador_nome}</div>
+                          <div className="text-[11px] text-slate-400 truncate max-w-md">
+                            {ns.titulo || ns.escopo_etapa}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px]">
+                          <span className="text-sky-300 font-bold">
+                            NFS-e {ns.numero_nfse || 'S/N'}
+                          </span>
+                          {ns.arquivo_repositorio_path && (
+                            <span className="block text-[10px] text-slate-500 truncate max-w-[200px]">
+                              {ns.arquivo_repositorio_path}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex flex-wrap gap-1">
+                            {(ns.alocacoes || []).map((al: any) => (
+                              <span
+                                key={al.id || al.projeto_id}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border tabular-nums ${
+                                  isSplit
+                                    ? 'bg-amber-400/10 text-amber-300 border-amber-400/30'
+                                    : 'bg-white/[0.03] text-slate-300 border-white/[0.08]'
+                                }`}
+                              >
+                                <strong>{al.codigo_obra || al.projeto_nome}</strong>
+                                {isSplit ? ` ${Number(al.percentual_alocado).toFixed(0)}%` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-white whitespace-nowrap">
+                          R$ {formatBRL(valTotal)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <div className="inline-flex items-center gap-1 justify-center">
+                            {obrasCliente.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setServiceSplitTarget({
+                                    servicoId: ns.id,
+                                    codigoServico: ns.codigo_servico,
+                                    titulo: ns.titulo || ns.escopo_etapa,
+                                    prestadorNome: ns.prestador_nome,
+                                    origemDocumento: 'nfse',
+                                    numeroNfse: ns.numero_nfse,
+                                    valorContratadoTotal: valTotal,
+                                    alocacoesAtuais: (ns.alocacoes || []).map((a: any) => ({
+                                      id: a.id,
+                                      servicoId: a.servico_id,
+                                      projetoId: a.projeto_id,
+                                      projetoNome: a.projeto_nome,
+                                      codigoObra: a.codigo_obra,
+                                      criterioSplit: a.criterio_split,
+                                      percentualAlocado: Number(a.percentual_alocado),
+                                      valorAlocado: Number(a.valor_alocado),
+                                    })),
+                                  })
+                                }
+                                title="Ratear NFS-e entre fases"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.04] hover:bg-amber-400 hover:text-slate-950 text-amber-300 border border-white/[0.08] text-[11px] font-medium transition-colors"
+                              >
+                                <Split className="w-3 h-3" />
+                                <span>Ratear</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tabela Principal de NFs de Materiais */}
+      {(repoTab === 'materiais' || repoTab === 'todos') && (
       <div className="rounded-xl bg-[#090d16] border border-white/[0.06] overflow-hidden">
         {/* Toolbar de Filtros */}
         <div className="px-4 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
@@ -753,8 +948,13 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
                       valorDevolvido: Number(it.valor_devolvido || 0),
                       statusItemCompra: it.status_item_compra || 'ativo',
                       itemProjetoIdSugerido: it.item_projeto_id || undefined,
+                      itemProjetoNomeVinculado: it.item_projeto_nome || undefined,
+                      itemProjetoClasse: it.item_projeto_classe || undefined,
+                      classeId: it.classe_id ?? undefined,
+                      classeClassificacao: it.classe_classificacao || undefined,
                       projetoIdDestino: it.projeto_id || undefined,
                     })),
+                    clienteId: selectedClienteId,
                     status: 'pago',
                   };
 
@@ -924,6 +1124,7 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
                           colSpan={7}
                           onDevolverItem={onOpenDevolucaoModal}
                           onChangeItemFase={onChangeItemFase}
+                          onConciliacaoChanged={onCreditoApplied}
                         />
                       )}
                     </React.Fragment>
@@ -934,6 +1135,7 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
           </table>
         </div>
       </div>
+      )}
 
       {/* Faixa Compacta de Desembolso Mensal (sem cards pesados) */}
       {repoData && repoData.cronograma_desembolso.length > 0 && (
@@ -962,6 +1164,22 @@ export const NfRepositoryScreen: React.FC<NfRepositoryScreenProps> = ({
         onSplitSaved={(compraId, criterio, alocacoes) => {
           onSplitApplied(compraId, criterio, alocacoes);
           void loadRepository(selectedClienteId);
+        }}
+      />
+
+      {/* Modal de Split de Serviço / NFS-e */}
+      <ServiceSplitModal
+        isOpen={Boolean(serviceSplitTarget)}
+        onClose={() => setServiceSplitTarget(null)}
+        target={serviceSplitTarget}
+        obrasCliente={obrasCliente}
+        onSplitSaved={(
+          _servicoId: string,
+          _criterio: ServicoAlocacaoFase['criterioSplit'],
+          _alocacoes: ServicoAlocacaoFase[]
+        ) => {
+          void loadRepository(selectedClienteId);
+          onServicosChanged?.();
         }}
       />
     </div>

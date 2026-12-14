@@ -54,49 +54,10 @@ def _normalize_unit(raw_unit: Optional[str]) -> str:
 
 
 def _infer_category(descricao: str) -> str:
-    """Classifica semanticamente o item no agrupamento de insumos da obra."""
-    d = descricao.lower()
-    if any(
-        w in d
-        for w in [
-            "mao de obra",
-            "mão de obra",
-            "diaria",
-            "diária",
-            "instalacao",
-            "instalação",
-            "servico",
-            "serviço",
-            "frete",
-            "empreitada",
-            "eletricista",
-            "fiação",
-            "fiacao",
-            "cacamba",
-            "caçamba",
-            "entulho",
-            "locacao",
-            "locação",
-            "retirada",
-            "aterramento",
-            "montagem",
-            "reparo",
-        ]
-    ):
-        return "Mão de Obra e Serviços"
-    if any(w in d for w in ["porcelanato", "piso", "revestimento", "azulejo", "rodapé", "soleira", "pastilha"]):
-        return "Revestimento"
-    if any(w in d for w in ["cimento", "argamassa", "areia", "brita", "rejunte", "gesso", "bloco", "tijolo"]):
-        return "Argamassas e Brutos"
-    if any(w in d for w in ["tubo", "cano", "joelho", "cotovelo", "registro", "valvula", "ralo", "sifao", "caixa dagua", "esgoto", "torneira"]):
-        return "Hidráulica"
-    if any(w in d for w in ["cabo", "fio", "disjuntor", "tomada", "interruptor", "conduite", "lampada", "spot", "led", "quadro"]):
-        return "Elétrica"
-    if any(w in d for w in ["tinta", "massa corrida", "selador", "verniz", "rolo", "pincel", "fita crepe", "lixa"]):
-        return "Tintas e Pintura"
-    if any(w in d for w in ["fechadura", "dobradiça", "prego", "parafuso", "bucha", "disco", "broca", "espátula"]):
-        return "Ferragens e Ferramentas"
-    return "Materiais Gerais"
+    """Classifica semanticamente o item usando a taxonomia canônica de 11 classes."""
+    from app.services.orcamento_sync_service import infer_classe_from_descricao
+
+    return infer_classe_from_descricao(descricao)
 
 
 def parse_xml_nfe(xml_text: str) -> Dict[str, Any]:
@@ -392,61 +353,49 @@ def reconcile_with_wbs(itens: List[Dict[str, Any]], projeto_id: Optional[str], d
     if not projeto_id:
         return itens
 
-    # Busca os itens do projeto via Cenario
-    itens_planejados = []
-    if projeto_id:
-        itens_planejados = (
-            db.query(ItemProjeto)
-            .join(Cenario, ItemProjeto.cenario_id == Cenario.id)
-            .filter(Cenario.projeto_id == projeto_id)
-            .all()
-        )
+    # Busca apenas os itens ativos da fase selecionada (sem fallback cross-phase)
+    itens_planejados = (
+        db.query(ItemProjeto)
+        .join(Cenario, ItemProjeto.cenario_id == Cenario.id)
+        .filter(Cenario.projeto_id == projeto_id)
+        .filter((ItemProjeto.status_item == "ativo") | (ItemProjeto.status_item.is_(None)))
+        .all()
+    )
     if not itens_planejados:
-        itens_planejados = db.query(ItemProjeto).all()
+        return itens
 
-    def _normalize_tokens(text: str) -> set:
-        clean = re.sub(r"[^a-zA-Z0-9\s]", " ", text.lower())
-        tokens = set(clean.split())
-        stopwords = {"de", "para", "com", "e", "em", "do", "da", "dos", "das", "um", "uma", "o", "a", "os", "as"}
-        return tokens - stopwords
+    from app.services.orcamento_sync_service import compute_match_score, get_item_projeto_meta, infer_classe_from_descricao
+
+    meta_cache = {it.id: get_item_projeto_meta(db, it) for it in itens_planejados}
 
     for item_nf in itens:
         desc_nf = item_nf.get("descricao", "")
-        tokens_nf = _normalize_tokens(desc_nf)
-        if not tokens_nf:
+        if not desc_nf.strip():
             continue
+        classe_nf = item_nf.get("categoria_sugerida") or infer_classe_from_descricao(desc_nf)
+        v_unit_nf = float(item_nf.get("valor_unitario") or 0)
 
         best_match = None
         best_score = 0.0
 
         for it_plan in itens_planejados:
-            nome_plan = it_plan.material.descricao if it_plan.material else ""
-            classe_plan = (
-                it_plan.material.categoria.classe
-                if (it_plan.material and it_plan.material.categoria)
-                else ""
+            meta = meta_cache[it_plan.id]
+            score = compute_match_score(
+                ic_desc=desc_nf,
+                ic_classe=classe_nf,
+                ip_desc=meta["material_nome"],
+                ip_classe=meta["classe"],
+                ic_unit_price=v_unit_nf,
+                ip_unit_price=float(it_plan.preco_unitario_estimado or 0),
             )
-            tokens_plan = _normalize_tokens(f"{nome_plan} {classe_plan}")
-
-            intersection = tokens_nf & tokens_plan
-            if not intersection:
-                continue
-
-            score = len(intersection) / max(len(tokens_nf), len(tokens_plan), 1)
-
-            # Bônus para mesma categoria inferida
-            if item_nf.get("categoria_sugerida") == classe_plan:
-                score += 0.2
-
             if score > best_score:
                 best_score = score
                 best_match = it_plan
 
         if best_match and best_score >= 0.35:
+            meta_best = meta_cache[best_match.id]
             item_nf["item_projeto_id_sugerido"] = best_match.id
-            desc_mat = best_match.material.descricao if best_match.material else "Item"
-            amb_nome = best_match.ambiente.nome if best_match.ambiente else "Geral"
-            item_nf["item_projeto_nome_sugerido"] = f"{desc_mat} (Ambiente: {amb_nome})"
+            item_nf["item_projeto_nome_sugerido"] = f"{meta_best['material_nome']} (Ambiente: {meta_best['ambiente_nome']})"
             item_nf["confianca_matching"] = round(min(best_score, 0.98), 2)
 
     return itens
@@ -496,9 +445,23 @@ def process_invoice_file(
     # Converte os itens para os schemas Pydantic
     itens_schemas = [ItemNotaFiscalExtraido(**it) for it in itens_conciliados]
 
+    # Detecta se o documento é NFS-e / Serviço para rotear por padrão ao módulo de Serviços
+    fn_lower = filename.lower()
+    obs_lower = (res_dict.get("observacoes") or "").lower()
+    is_service_by_items = bool(itens_conciliados) and all(
+        (it.get("categoria_sugerida") == "Mão de Obra e Serviços" or it.get("unidade") == "sv")
+        for it in itens_conciliados
+    )
+    is_service_by_name = any(
+        kw in fn_lower or kw in obs_lower
+        for kw in ["nfse", "nfs-e", "danfse", "locabem", "eletricista", "eletrecista", "serviço", "servico", "cacamba", "caçamba"]
+    )
+    tipo_doc_sug = "servicos" if (is_service_by_items or is_service_by_name) else "materiais"
+
     return IngestaoNotaFiscalResponse(
         sucesso=res_dict.get("sucesso", True),
         metodo_extracao=res_dict.get("metodo_extracao", "ia_multimodal"),
+        tipo_documento_sugerido=tipo_doc_sug,
         fornecedor_nome=res_dict.get("fornecedor_nome", "Fornecedor Local"),
         cnpj=res_dict.get("cnpj"),
         numero_nf=res_dict.get("numero_nf"),

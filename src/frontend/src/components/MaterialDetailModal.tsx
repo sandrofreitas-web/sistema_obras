@@ -13,9 +13,12 @@ import {
   Tag,
   Building,
   Image as ImageIcon,
+  AlertTriangle,
 } from 'lucide-react';
 import { Material, Loja } from '../types';
-import { storageService } from '../services/storageService';
+import { apiService } from '../services/apiService';
+import { useQueryClient } from '@tanstack/react-query';
+import { obraQueryKeys } from '../hooks/useObraQueries';
 
 interface MaterialDetailModalProps {
   material: Material | null;
@@ -34,10 +37,14 @@ export const MaterialDetailModal: React.FC<MaterialDetailModalProps> = ({
   onPriceUpdated,
   lojas,
 }) => {
+  const queryClient = useQueryClient();
   const [showAddPriceForm, setShowAddPriceForm] = useState(false);
   const [newPrice, setNewPrice] = useState<number | ''>('');
   const [newStore, setNewStore] = useState('');
   const [newObservations, setNewObservations] = useState('');
+  const [savingPrice, setSavingPrice] = useState(false);
+  const [deletingMaterial, setDeletingMaterial] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!material) return null;
 
@@ -53,24 +60,38 @@ export const MaterialDetailModal: React.FC<MaterialDetailModalProps> = ({
     : material.precoAtual;
   const priceDiff = highestPrice - lowestPrice;
 
-  const handleAddNewPrice = (e: React.FormEvent) => {
+  const handleAddNewPrice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPrice === '') return;
-
-    const updated = storageService.addPricePoint(material.id, {
-      preco: Number(newPrice),
-      unidade: material.unidade,
-      loja: newStore || 'Loja Física',
-      data: new Date().toISOString(),
-      observacoes: newObservations,
-    });
-
-    if (updated) {
-      onPriceUpdated(updated);
+    setErrorMsg(null);
+    setSavingPrice(true);
+    try {
+      await apiService.salvarCapturaPreco({
+        material_id: material.id,
+        loja: newStore.trim() || 'Loja Física',
+        descricao: material.nome,
+        fabricante: material.fabricante,
+        modelo_sku: material.codigoBarras || material.modelo,
+        categoria_id: material.categoriaId,
+        unidade_venda: material.unidade,
+        preco_vista: Number(newPrice),
+        observacoes: newObservations.trim() || undefined,
+      });
+      await queryClient.invalidateQueries({ queryKey: obraQueryKeys.materiais() });
+      await queryClient.invalidateQueries({ queryKey: obraQueryKeys.fornecedores() });
+      const freshList = await apiService.getMateriais();
+      const updated = freshList.find((m) => m.id === material.id);
+      if (updated) {
+        onPriceUpdated(updated);
+      }
       setShowAddPriceForm(false);
       setNewPrice('');
       setNewStore('');
       setNewObservations('');
+    } catch (err: any) {
+      setErrorMsg(err?.detail || err?.message || 'Erro ao salvar nova cotação no servidor.');
+    } finally {
+      setSavingPrice(false);
     }
   };
 
@@ -253,9 +274,10 @@ export const MaterialDetailModal: React.FC<MaterialDetailModalProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold text-xs"
+                    disabled={savingPrice}
+                    className="px-4 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold text-xs disabled:opacity-50"
                   >
-                    Salvar Preço
+                    {savingPrice ? 'Salvando...' : 'Salvar Preço'}
                   </button>
                 </div>
               </form>
@@ -308,20 +330,41 @@ export const MaterialDetailModal: React.FC<MaterialDetailModalProps> = ({
           </div>
         </div>
 
+        {errorMsg && (
+          <div className="mx-5 mt-3 bg-rose-950/40 border border-rose-500/40 rounded-lg px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
         {/* Footer Actions */}
         <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-900/90 flex items-center justify-between">
           <button
             type="button"
-            onClick={() => {
-              if (confirm(`Deseja excluir "${material.nome}" do catálogo?`)) {
+            disabled={deletingMaterial}
+            onClick={async () => {
+              if (!confirm(`Deseja excluir "${material.nome}" do catálogo?`)) return;
+              setErrorMsg(null);
+              setDeletingMaterial(true);
+              try {
+                await apiService.deleteMaterial(material.id);
+                await queryClient.invalidateQueries({ queryKey: obraQueryKeys.materiais() });
                 onDeleteMaterial(material.id);
                 onClose();
+              } catch (err: any) {
+                setErrorMsg(
+                  err?.detail ||
+                    err?.message ||
+                    'Não foi possível excluir este material.'
+                );
+              } finally {
+                setDeletingMaterial(false);
               }
             }}
-            className="flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300"
+            className="flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300 disabled:opacity-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Excluir Material
+            {deletingMaterial ? 'Excluindo...' : 'Excluir Material'}
           </button>
 
           <div className="flex items-center gap-3">

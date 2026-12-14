@@ -38,6 +38,7 @@ interface ProjectItemModalProps {
     materialId: string;
     materialNome: string;
     fabricante: string;
+    classeId?: number;
     classe: string;
     categoria: string;
     tipo: string;
@@ -275,12 +276,16 @@ export const ProjectItemModal: React.FC<ProjectItemModalProps> = ({
       return;
     }
 
+    const matchedClass = taxonomia.find(
+      (t) => t.nome.toLowerCase() === (classe || '').toLowerCase()
+    );
     onSave({
       id: mode === 'edit' && editingItem ? editingItem.id : undefined,
       materialId: selectedMaterialId || `mat-custom-${Date.now()}`,
       materialNome: materialNome.trim(),
       fabricante: fabricante.trim() || 'Genérico / Conforme Projeto',
-      classe: classe || 'Geral',
+      classeId: matchedClass?.classeId,
+      classe: matchedClass?.nome || classe || 'Materiais Diversos',
       categoria: categoria || 'Geral',
       tipo: tipo || 'Padrão',
       unidade: unidade || 'un',

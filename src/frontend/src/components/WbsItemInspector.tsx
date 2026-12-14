@@ -15,12 +15,16 @@ import {
   ExternalLink,
   Plus,
   RotateCcw,
+  Receipt,
+  Unlink,
 } from 'lucide-react';
-import { ItemProjeto, Loja } from '../types';
+import { ConciliacaoItemWbs, ItemProjeto, Loja } from '../types';
 import { isItemActiveInComposition } from '../utils/budgetComposition';
 
 interface WbsItemInspectorProps {
   item: ItemProjeto | null;
+  conciliacaoItem?: ConciliacaoItemWbs | null;
+  onUnlinkCompra?: (itemCompraId: string) => Promise<void> | void;
   onClose: () => void;
   onToggleComprado: (itemId: string, currentStatus: boolean) => void;
   onEditItem: (item: ItemProjeto) => void;
@@ -33,6 +37,8 @@ interface WbsItemInspectorProps {
 
 export const WbsItemInspector: React.FC<WbsItemInspectorProps> = ({
   item,
+  conciliacaoItem,
+  onUnlinkCompra,
   onClose,
   onToggleComprado,
   onEditItem,
@@ -242,6 +248,87 @@ export const WbsItemInspector: React.FC<WbsItemInspectorProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Compras Vinculadas (NFs Reais) */}
+        {conciliacaoItem && (
+          <div className="p-3.5 rounded-xl bg-[#0f172a]/90 border border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <span className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                <Receipt className="w-3.5 h-3.5 text-emerald-400" />
+                Compras Vinculadas (NFs)
+              </span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950 text-slate-300 border border-slate-800">
+                {conciliacaoItem.compras_vinculadas.length} reg.
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+              <div className="p-2 rounded bg-slate-950 border border-slate-800">
+                <span className="text-[9px] text-slate-400 block">Qtd Comprada</span>
+                <strong className="text-white tabular-nums">
+                  {conciliacaoItem.qtd_comprada_liquida.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} {item.unidade}
+                </strong>
+              </div>
+              <div className="p-2 rounded bg-slate-950 border border-slate-800">
+                <span className="text-[9px] text-slate-400 block">Realizado Líq.</span>
+                <strong className="text-emerald-400 tabular-nums">
+                  R$ {conciliacaoItem.valor_realizado_liquido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </strong>
+              </div>
+              <div className="p-2 rounded bg-slate-950 border border-slate-800">
+                <span className="text-[9px] text-slate-400 block">Desvio</span>
+                <strong
+                  className={`tabular-nums ${
+                    conciliacaoItem.desvio_valor <= 0 ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {conciliacaoItem.desvio_valor > 0 ? '+' : ''}
+                  {conciliacaoItem.desvio_valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </strong>
+              </div>
+            </div>
+
+            {conciliacaoItem.compras_vinculadas.length === 0 ? (
+              <p className="text-[11px] text-slate-500 italic">
+                Nenhuma NF vinculada a este item ainda.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                {conciliacaoItem.compras_vinculadas.map((cv) => (
+                  <div
+                    key={cv.item_compra_id}
+                    className="p-2 rounded-lg bg-slate-950 border border-slate-800 flex items-start justify-between gap-2 text-[11px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono font-bold text-amber-300 truncate">
+                        NF {cv.numero_nf} · {cv.fornecedor_nome}
+                      </div>
+                      <div className="text-slate-300 truncate" title={cv.descricao_nf}>
+                        {cv.descricao_nf}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                        {cv.qtd_liquida} × R$ {cv.preco_unitario_real.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} ={' '}
+                        <strong className="text-emerald-300">
+                          R$ {cv.valor_liquido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                        </strong>
+                      </div>
+                    </div>
+                    {onUnlinkCompra && (
+                      <button
+                        type="button"
+                        onClick={() => void onUnlinkCompra(cv.item_compra_id)}
+                        className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-900 flex-shrink-0"
+                        title="Desvincular este item de NF do WBS"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Observações de Campo */}
         {item.observacoes && (

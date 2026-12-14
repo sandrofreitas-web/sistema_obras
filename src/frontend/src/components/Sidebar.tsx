@@ -6,7 +6,6 @@ import {
   TrendingUp,
   Hammer,
   ListTree,
-  CloudUpload,
   LayoutDashboard,
   FileText,
   Store,
@@ -23,7 +22,7 @@ import {
 } from 'lucide-react';
 import { TabType } from './Navigation';
 import { calcAvancoFisicoObra } from '../utils/etapasUtils';
-import { Cliente, ItemFilaOffline, Projeto, ProjetoMacro } from '../types';
+import { Cliente, Projeto, ProjetoMacro } from '../types';
 
 interface SidebarProps {
   currentTab: TabType;
@@ -37,9 +36,7 @@ interface SidebarProps {
   onSelectCliente: (clienteId: string) => void;
   onSelectProject: (projectId: string) => void;
   onOpenNewProject: (clienteId?: string, projetoMacroId?: string) => void;
-  isOnline: boolean;
-  offlineQueue: ItemFilaOffline[];
-  onOpenOfflineQueue: () => void;
+  isConnected?: boolean;
 }
 
 interface NavItem {
@@ -64,9 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectCliente,
   onSelectProject,
   onOpenNewProject,
-  isOnline,
-  offlineQueue,
-  onOpenOfflineQueue,
+  isConnected = true,
 }) => {
   const [cadastrosOpen, setCadastrosOpen] = useState<boolean>(() =>
     COMMON_TAB_IDS.includes(currentTab)
@@ -82,10 +77,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   useEffect(() => {
     setSelectedMacroFilter('todos');
   }, [activeCliente?.id]);
-
-  const pendingOfflineCount = offlineQueue.filter(
-    (q) => q.status === 'pendente' || q.status === 'erro'
-  ).length;
 
   const clienteMacros = useMemo(() => {
     if (!activeCliente?.id) return projetosMacro;
@@ -586,32 +577,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Footer Status */}
       <div className="px-3 py-2.5 border-t border-white/[0.06] flex-shrink-0">
-        {pendingOfflineCount > 0 ? (
-          <button
-            type="button"
-            onClick={onOpenOfflineQueue}
-            className="w-full h-8 flex items-center justify-between px-2.5 rounded-lg bg-amber-400/10 text-amber-300 border border-amber-400/25 hover:bg-amber-400/15 transition-colors duration-150 text-xs font-medium"
-            title={`${pendingOfflineCount} registros na fila offline`}
-          >
-            <span className="flex items-center gap-2">
-              <CloudUpload className="w-3.5 h-3.5" />
-              Fila Offline
-            </span>
-            <span className="font-mono text-[11px] tabular-nums">{pendingOfflineCount}</span>
-          </button>
-        ) : (
-          <div className="flex items-center justify-between px-1 text-[11px] text-slate-500">
-            <span className="flex items-center gap-2">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  isOnline ? 'bg-emerald-400' : 'bg-rose-400'
-                }`}
-              />
-              <span>{isOnline ? 'Online' : 'Offline'}</span>
-            </span>
-            <span className="font-mono text-[10px] text-slate-600">HomeLab</span>
-          </div>
-        )}
+        <div className="flex items-center justify-between px-1 text-[11px] text-slate-500">
+          <span className="flex items-center gap-2">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isConnected ? 'bg-emerald-400' : 'bg-rose-400'
+              }`}
+            />
+            <span>{isConnected ? 'PostgreSQL Conectado' : 'Erro na API'}</span>
+          </span>
+          <span className="font-mono text-[10px] text-slate-600">Backend-First</span>
+        </div>
       </div>
     </aside>
   );

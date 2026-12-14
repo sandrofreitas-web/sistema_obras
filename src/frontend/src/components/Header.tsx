@@ -1,5 +1,5 @@
 import React from 'react';
-import { Projeto, ItemFilaOffline, Cliente, ProjetoMacro } from '../types';
+import { Projeto, Cliente, ProjetoMacro } from '../types';
 import {
   Plus,
   Printer,
@@ -27,9 +27,6 @@ interface HeaderProps {
   onSelectProject: (id: string) => void;
   onOpenNewProject: () => void;
   onNavigateTab: (tab: TabType) => void;
-  isOnline: boolean;
-  offlineQueue: ItemFilaOffline[];
-  onOpenOfflineQueue: () => void;
   onOpenAddItem?: () => void;
   onOpenPrintBudget?: () => void;
   onExportCSV?: () => void;
@@ -343,7 +340,7 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           onClick={handleForceUpdateApp}
           className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-amber-400 border border-slate-800 transition-colors active:scale-95"
-          title="Recarregar versão mais recente e limpar cache PWA"
+          title="Recarregar página e dados do servidor PostgreSQL"
         >
           <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
           <span className="hidden sm:inline text-[11px] font-mono">v3.3</span>

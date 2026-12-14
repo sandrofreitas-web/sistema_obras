@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { X, FolderPlus, Plus, Trash2, Check, Unlock, Lock } from 'lucide-react';
-import { Projeto, Ambiente, Cliente, ProjetoMacro } from '../types';
-import { storageService } from '../services/storageService';
+import { X, FolderPlus, Plus, Trash2, Check, Unlock, Lock, AlertTriangle } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Cliente, ProjetoMacro } from '../types';
 import { apiService } from '../services/apiService';
-import { createEtapaId } from '../utils/etapasUtils';
+import { useClientes, useProjetosMacro } from '../hooks/useObraQueries';
 
 interface NewProjectModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onProjectCreated: (project: Projeto) => void;
+  onProjectCreated: (created: { id: string; clienteId?: string }) => void;
   clientes?: Cliente[];
   projetosMacro?: ProjetoMacro[];
   initialClienteId?: string;
@@ -45,8 +45,13 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   initialClienteId,
   initialProjetoMacroId,
 }) => {
-  const clientes = propClientes && propClientes.length > 0 ? propClientes : storageService.getClientes();
-  const projetosMacro = propMacros && propMacros.length > 0 ? propMacros : storageService.getProjetosMacro();
+  const queryClient = useQueryClient();
+  const clientesQuery = useClientes();
+  const macrosQuery = useProjetosMacro();
+  const clientes = propClientes && propClientes.length > 0 ? propClientes : (clientesQuery.data || []);
+  const projetosMacro = propMacros && propMacros.length > 0 ? propMacros : (macrosQuery.data || []);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [clienteId, setClienteId] = useState(initialClienteId || clientes[0]?.id || '');
   const [projetoMacroId, setProjetoMacroId] = useState(
@@ -106,83 +111,47 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     setNewEtapaNome('');
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nome) return;
-
-    const projectId = `proj-${Date.now()}`;
-    const cenarioPadraoId = `cenario-padrao-${Date.now()}`;
-    const cenarioEcoId = `cenario-eco-${Date.now()}`;
-
-    const formattedAmbientes: Ambiente[] = ambientes.map((a, idx) => ({
-      id: `amb-${Date.now()}-${idx}`,
-      projetoId: projectId,
-      nome: a.nome,
-      areaPisoM2: a.areaPisoM2,
-    }));
-
-    const selectedCliente = clientes.find((c) => c.id === clienteId);
-    const formattedEtapas = etapasNomes
-      .filter((n) => n.trim().length > 0)
-      .map((etNome, idx) => ({
-        id: createEtapaId(),
-        projetoId: projectId,
-        nome: etNome.trim(),
-        ordem: idx + 1,
-        percentualAvanco: 0,
-        responsavel: mestreObra.trim() || undefined,
-        status: 'nao_iniciada' as const,
-        fotosDiario: [],
-      }));
-
-    const newProject: Projeto = {
-      id: projectId,
-      clienteId: clienteId || undefined,
-      projetoMacroId: projetoMacroId || undefined,
-      codigoObra: codigoObra.trim() || undefined,
-      nome,
-      descricao: descricao || 'Sub-obra / fase de reforma e especificação de materiais e serviços',
-      cliente: selectedCliente?.nome || cliente || undefined,
-      mestreObra: mestreObra.trim() || undefined,
-      areaTotalM2: Number(areaTotalM2) || 60,
-      dataInicio: new Date().toISOString().split('T')[0],
-      dataPrevisao,
-      status: 'planejamento',
-      contingenciaPercent,
-      permissaoEdicaoEtapas,
-      cenarioAtivoId: cenarioPadraoId,
-      ambientes: formattedAmbientes,
-      cenarios: [
-        {
-          id: cenarioPadraoId,
-          projetoId: projectId,
-          nome: 'Cenário Padrão / Custo-Benefício',
-          itens: [],
-        },
-        {
-          id: cenarioEcoId,
-          projetoId: projectId,
-          nome: 'Cenário Econômico',
-          itens: [],
-        },
-      ],
-      etapas: formattedEtapas,
-      servicos: [],
-      pagamentosServicos: [],
-      compras: [],
-      criadoEm: new Date().toISOString(),
-      atualizadoEm: new Date().toISOString(),
-    };
-
-    storageService.saveProject(newProject);
-    storageService.setActiveProjectId(newProject.id);
-    void apiService.createProjeto(newProject).then(() => {
-      if (formattedEtapas.length > 0) {
-        void apiService.syncEtapasProjeto(newProject.id, formattedEtapas);
-      }
-    });
-    onProjectCreated(newProject);
-    onClose();
+    if (!nome.trim()) return;
+    setErrorMsg(null);
+    setSaving(true);
+    try {
+      const created = await apiService.createProjeto({
+        clienteId: clienteId || undefined,
+        projetoMacroId: projetoMacroId || undefined,
+        codigoObra: codigoObra.trim() || undefined,
+        nome: nome.trim(),
+        descricao: descricao || 'Sub-obra / fase de reforma e especificação de materiais e serviços',
+        mestreObra: mestreObra.trim() || undefined,
+        areaTotalM2: Number(areaTotalM2) || 60,
+        dataInicio: new Date().toISOString().split('T')[0],
+        dataPrevisao,
+        status: 'planejamento',
+        contingenciaPercent,
+        permissaoEdicaoEtapas,
+        ambientes: ambientes.map((a) => ({
+          nome: a.nome,
+          area_m2: Number(a.areaPisoM2 || 0),
+        })),
+        etapas: etapasNomes
+          .filter((n) => n.trim().length > 0)
+          .map((etNome, idx) => ({
+            ordem: idx + 1,
+            nome: etNome.trim(),
+            status: 'nao_iniciada',
+            percentual_avanco: 0,
+          })),
+      });
+      await queryClient.invalidateQueries({ queryKey: ['projetos'] });
+      await queryClient.invalidateQueries({ queryKey: ['projeto', created.projeto_id] });
+      onProjectCreated({ id: created.projeto_id, clienteId: clienteId || undefined });
+      onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.detail || err?.message || 'Erro ao criar sub-obra no servidor.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -205,6 +174,12 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[78vh] overflow-y-auto">
+          {errorMsg && (
+            <div className="bg-rose-950/40 border border-rose-500/40 rounded-lg px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
           {/* Cliente e Projeto Agrupador */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -488,10 +463,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs shadow-md active:scale-95 transition-all flex items-center gap-1.5"
+              disabled={saving}
+              className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs shadow-md active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50"
             >
               <Check className="w-4 h-4" />
-              Criar Sub-obra
+              {saving ? 'Criando...' : 'Criar Sub-obra'}
             </button>
           </div>
         </form>

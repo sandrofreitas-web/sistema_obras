@@ -28,8 +28,22 @@ from app.models.entities import (
     Fornecedor,
 )
 from app.services.nf_split_service import get_projeto_compras_valor, serialize_alocacoes_compra, signed_nf_value
+from app.services.servico_service import get_projeto_servicos_valores, serialize_servico
 from app.services.devolucao_service import marcar_item_projeto_status
-from app.api.schemas import ItemProjetoStatusIn
+from app.services.orcamento_sync_service import (
+    auto_conciliar_fase,
+    canonical_classe,
+    get_conciliacao_fase,
+    get_item_projeto_meta,
+    sincronizar_tetos_fase,
+)
+from app.services.taxonomia_service import resolve_classe
+from app.api.schemas import (
+    AmbienteCreateIn,
+    AutoConciliarFaseIn,
+    ItemProjetoStatusIn,
+    SincronizarTetosFaseIn,
+)
 
 router = APIRouter()
 
@@ -78,6 +92,15 @@ class ProjetoMacroUpdateIn(BaseModel):
     data_previsao_fim: Optional[date] = None
 
 
+class EtapaCreateIn(BaseModel):
+    nome: str
+    ordem: int = 1
+    data_inicio: Optional[date] = None
+    data_fim: Optional[date] = None
+    percentual_avanco: int = 0
+    status: str = "Não Iniciada"
+
+
 class ProjetoCreateIn(BaseModel):
     id: Optional[str] = None
     cliente_id: Optional[str] = None
@@ -101,6 +124,8 @@ class ProjetoCreateIn(BaseModel):
     descricao: Optional[str] = None
     observacoes_tecnicas: Optional[str] = None
     permissao_edicao_etapas: Optional[bool] = True
+    ambientes: Optional[List[AmbienteCreateIn]] = None
+    etapas: Optional[List[EtapaCreateIn]] = None
 
 
 class ProjetoUpdateIn(BaseModel):
@@ -128,13 +153,24 @@ class ProjetoUpdateIn(BaseModel):
 
 
 class ItemProjetoCreateIn(BaseModel):
-    ambiente_id: str
-    material_id: str
+    ambiente_id: Optional[str] = None
+    material_id: Optional[str] = None
     cenario_id: Optional[str] = None
     qtd_necessaria_liquida: float = Field(..., gt=0)
     margem_perda_pct: float = Field(default=10.0, ge=0)
     qtd_embalagem_fechada: Optional[int] = 1
     preco_unitario_estimado: float = Field(default=0.0, ge=0)
+    descricao_item: Optional[str] = None
+    fabricante_item: Optional[str] = None
+    classe_id: Optional[int] = None
+    classe_nome: Optional[str] = None
+    categoria_nome: Optional[str] = None
+    tipo_nome: Optional[str] = None
+    unidade: Optional[str] = None
+    loja_referencia: Optional[str] = None
+    origem_item: Optional[str] = "orcamento_base"
+    comprado_manual: Optional[bool] = False
+    observacoes: Optional[str] = None
 
 
 class ItemProjetoUpdateIn(BaseModel):
@@ -143,6 +179,17 @@ class ItemProjetoUpdateIn(BaseModel):
     qtd_embalagem_fechada: Optional[int] = None
     preco_unitario_estimado: Optional[float] = None
     ambiente_id: Optional[str] = None
+    descricao_item: Optional[str] = None
+    fabricante_item: Optional[str] = None
+    classe_id: Optional[int] = None
+    classe_nome: Optional[str] = None
+    categoria_nome: Optional[str] = None
+    tipo_nome: Optional[str] = None
+    unidade: Optional[str] = None
+    loja_referencia: Optional[str] = None
+    origem_item: Optional[str] = None
+    comprado_manual: Optional[bool] = None
+    observacoes: Optional[str] = None
 
 
 def _serialize_etapa(e: EtapaObra) -> Dict[str, Any]:
@@ -177,33 +224,46 @@ def _calc_avg_etapas(etapas: List[EtapaObra]) -> float:
 
 @router.get("/projetos")
 def list_projetos(db: Session = Depends(get_db)):
-    """Lista todos os projetos cadastrados com métricas consolidadas (WBS, Etapas e Compras)."""
+    """Lista todos os projetos cadastrados com métricas consolidadas (pré-carregamento em lote sem N+1)."""
     projetos = db.query(Projeto).order_by(Projeto.id).all()
+    if not projetos:
+        return []
+
+    amb_counts = {
+        pid: cnt
+        for pid, cnt in db.query(Ambiente.projeto_id, func.count(Ambiente.id)).group_by(Ambiente.projeto_id).all()
+    }
+    cenarios_all = db.query(Cenario).all()
+    cenario_ativo_by_proj: Dict[str, Cenario] = {}
+    for c in cenarios_all:
+        if c.ativo or c.projeto_id not in cenario_ativo_by_proj:
+            cenario_ativo_by_proj[c.projeto_id] = c
+
+    itens_wbs_counts = {
+        cid: cnt
+        for cid, cnt in db.query(ItemProjeto.cenario_id, func.count(ItemProjeto.id)).group_by(ItemProjeto.cenario_id).all()
+    }
+    alloc_counts = {
+        pid: cnt
+        for pid, cnt in db.query(NfAlocacaoFase.projeto_id, func.count(NfAlocacaoFase.id)).group_by(NfAlocacaoFase.projeto_id).all()
+    }
+    legacy_compra_counts = {
+        pid: cnt
+        for pid, cnt in db.query(Compra.projeto_id, func.count(Compra.id)).filter(Compra.projeto_id.isnot(None)).group_by(Compra.projeto_id).all()
+    }
+    etapas_by_proj: Dict[str, List[EtapaObra]] = {}
+    for et in db.query(EtapaObra).order_by(EtapaObra.semana_cronograma).all():
+        etapas_by_proj.setdefault(et.projeto_id, []).append(et)
+
     resultado = []
-
     for p in projetos:
-        # Ambientes count
-        total_amb = db.query(Ambiente).filter_by(projeto_id=p.id).count()
-
-        # Cenário ativo
-        cenario_ativo = db.query(Cenario).filter_by(projeto_id=p.id, ativo=True).first()
-        total_itens = 0
-        if cenario_ativo:
-            total_itens = db.query(ItemProjeto).filter_by(cenario_id=cenario_ativo.id).count()
-
-        # Compras vinculadas (considerando alocações / splits por fase)
+        total_amb = amb_counts.get(p.id, 0)
+        cenario_ativo = cenario_ativo_by_proj.get(p.id)
+        total_itens = itens_wbs_counts.get(cenario_ativo.id, 0) if cenario_ativo else 0
         compras_totais = get_projeto_compras_valor(db, p.id)
-        total_compras_count = db.query(NfAlocacaoFase).filter_by(projeto_id=p.id).count()
-        if total_compras_count == 0:
-            total_compras_count = db.query(Compra).filter_by(projeto_id=p.id).count()
-
-        # Média de conclusão das etapas (ponderada por peso quando informada)
-        etapas = (
-            db.query(EtapaObra)
-            .filter_by(projeto_id=p.id)
-            .order_by(EtapaObra.semana_cronograma)
-            .all()
-        )
+        servicos_vals = get_projeto_servicos_valores(db, p.id)
+        total_compras_count = alloc_counts.get(p.id, 0) or legacy_compra_counts.get(p.id, 0)
+        etapas = etapas_by_proj.get(p.id, [])
         avg_conclusao = _calc_avg_etapas(etapas)
 
         resultado.append({
@@ -233,6 +293,8 @@ def list_projetos(db: Session = Depends(get_db)):
             "total_itens_wbs": total_itens,
             "total_compras_count": total_compras_count,
             "total_compras_valor": float(compras_totais or 0),
+            "total_servicos_valor": servicos_vals["contratado"],
+            "total_servicos_pago": servicos_vals["pago"],
             "percentual_concluido_medio": avg_conclusao,
             "etapas": [_serialize_etapa(e) for e in etapas],
         })
@@ -392,6 +454,7 @@ def get_cockpit_distribuicao(db: Session = Depends(get_db)):
     obras_por_macro: Dict[str, List[Dict[str, Any]]] = {}
     for o in obras:
         compras_totais = get_projeto_compras_valor(db, o.id)
+        servicos_vals = get_projeto_servicos_valores(db, o.id)
         etapas = db.query(EtapaObra).filter_by(projeto_id=o.id).all()
         avg_conclusao = _calc_avg_etapas(etapas)
         key = o.projeto_macro_id or "__sem_projeto__"
@@ -405,6 +468,8 @@ def get_cockpit_distribuicao(db: Session = Depends(get_db)):
             "orcamento_mao_obra": float(o.orcamento_mao_obra or 0),
             "orcamento_materiais": float(o.orcamento_materiais or 0),
             "total_compras_valor": float(compras_totais or 0),
+            "total_servicos_valor": servicos_vals["contratado"],
+            "total_servicos_pago": servicos_vals["pago"],
             "percentual_concluido_medio": avg_conclusao,
         })
 
@@ -445,31 +510,61 @@ def get_projeto_detalhe(projeto_id: str, db: Session = Depends(get_db)):
     plantas = db.query(PlantaProjeto).filter_by(projeto_id=p.id).all()
     compras = db.query(Compra).filter_by(projeto_id=p.id).order_by(desc(Compra.data_compra)).all()
 
-    # Montar cenários com seus itens detalhados
+    from app.models.entities import ServicoAlocacaoFase
+
+    allocs_srv = (
+        db.query(ServicoAlocacaoFase, ServicoMaoObra)
+        .join(ServicoMaoObra, ServicoAlocacaoFase.servico_id == ServicoMaoObra.id)
+        .filter(ServicoAlocacaoFase.projeto_id == p.id)
+        .all()
+    )
+    mao_obra_ser = []
+    seen_mo_ids = set()
+    for _, srv in allocs_srv:
+        seen_mo_ids.add(srv.id)
+        mao_obra_ser.append(serialize_servico(db, srv, projeto_id_filter=p.id))
+    for m in mao_obra:
+        if m.id not in seen_mo_ids and not db.query(ServicoAlocacaoFase).filter_by(servico_id=m.id).first():
+            mao_obra_ser.append(serialize_servico(db, m, projeto_id_filter=p.id))
+    # Montar cenários com seus itens detalhados e resumo de compras vinculadas
+    conc = get_conciliacao_fase(db, p.id)
+    wbs_conc_map = {row["id"]: row for row in conc["itens_wbs"]}
+
     cenarios_out = []
     for c in cenarios:
         itens_db = db.query(ItemProjeto).filter_by(cenario_id=c.id).all()
         itens_list = []
         for it in itens_db:
-            mat = db.query(Material).filter_by(id=it.material_id).first()
-            cat = db.query(Categoria).filter_by(id=mat.categoria_id).first() if mat and mat.categoria_id else None
-            # Verificar se já existe compra deste item
-            comprado = db.query(ItemCompra).filter_by(item_projeto_id=it.id).first() is not None
-
+            meta = get_item_projeto_meta(db, it)
+            c_info = wbs_conc_map.get(it.id)
             preco_unit = float(it.preco_unitario_estimado or 0)
             qtd_bruta = float(it.qtd_calculada_bruta or 0)
             preco_total = round(preco_unit * qtd_bruta, 2)
             st_item = it.status_item or "ativo"
 
+            qtd_comp_liq = float(c_info["qtd_comprada_liquida"]) if c_info else 0.0
+            val_real_liq = float(c_info["valor_realizado_liquido"]) if c_info else 0.0
+            desv_val = float(c_info["desvio_valor"]) if c_info else (0.0 if st_item in ("devolvido", "substituido") else -preco_total)
+            desv_pct = float(c_info["desvio_pct"]) if c_info else 0.0
+            st_sup = c_info["status_suprimento"] if c_info else (st_item if st_item in ("devolvido", "substituido") else ("comprado" if meta["comprado_manual"] else "pendente"))
+            comprado = bool(qtd_comp_liq > 0 or meta["comprado_manual"])
+
             itens_list.append({
                 "id": it.id,
+                "cenario_id": it.cenario_id,
                 "ambiente_id": it.ambiente_id,
+                "ambiente_nome": meta["ambiente_nome"],
                 "material_id": it.material_id,
-                "material_nome": mat.descricao if mat else "Material desconhecido",
-                "fabricante": mat.fabricante if mat else None,
-                "classe": cat.classe if cat else None,
-                "tipo": cat.tipo if cat else None,
-                "unidade": mat.unidade_venda if mat else "un",
+                "material_nome": meta["material_nome"],
+                "fabricante": meta["fabricante"],
+                "classe": meta["classe"],
+                "categoria": meta["categoria"],
+                "tipo": meta["tipo"],
+                "unidade": meta["unidade"],
+                "loja_referencia": meta["loja_referencia"],
+                "origem_item": meta["origem_item"],
+                "comprado_manual": meta["comprado_manual"],
+                "observacoes": meta["observacoes"],
                 "quantidade_liquida": float(it.qtd_necessaria_liquida or 0),
                 "margem_perda_pct": float(it.margem_perda_pct or 0),
                 "quantidade_bruta": qtd_bruta,
@@ -477,6 +572,12 @@ def get_projeto_detalhe(projeto_id: str, db: Session = Depends(get_db)):
                 "preco_unitario": preco_unit,
                 "preco_total": 0.0 if st_item in ("devolvido", "substituido") else preco_total,
                 "comprado": comprado,
+                "qtd_comprada_liquida": qtd_comp_liq,
+                "valor_realizado_liquido": val_real_liq,
+                "desvio_valor": desv_val,
+                "desvio_pct": desv_pct,
+                "status_suprimento": st_sup,
+                "compras_vinculadas_count": len(c_info["compras_vinculadas"]) if c_info else 0,
                 "status_item": st_item,
                 "substitui_item_id": it.substitui_item_id,
                 "motivo_devolucao": it.motivo_devolucao,
@@ -578,14 +679,21 @@ def get_projeto_detalhe(projeto_id: str, db: Session = Depends(get_db)):
         "etapas": [_serialize_etapa(e) for e in etapas],
         "mao_de_obra": [
             {
-                "id": m.id,
-                "prestador": m.prestador_nome,
-                "escopo": m.escopo_etapa,
-                "valor_contratado": float(m.valor_contratado or 0),
-                "status": m.status,
+                "id": m["id"],
+                "prestador": m["prestador_nome"],
+                "escopo": m["titulo"] or m["escopo_etapa"],
+                "valor_contratado": float(m["valor_contratado"] or 0),
+                "valor_contratado_total": float(m["valor_contratado_total"] or 0),
+                "valor_pago": float(m["valor_pago"] or 0),
+                "is_split": m["is_split"],
+                "percentual_alocado": m["percentual_alocado"],
+                "origem_documento": m["origem_documento"],
+                "numero_nfse": m["numero_nfse"],
+                "status": m["status_label"],
             }
-            for m in mao_obra
+            for m in mao_obra_ser
         ],
+        "servicos": mao_obra_ser,
         "compras": compras_out,
         "total_plantas": len(plantas),
     }
@@ -619,38 +727,54 @@ def list_itens_projeto(
         query = query.filter_by(ambiente_id=ambiente_id)
 
     itens = query.all()
+    conc = get_conciliacao_fase(db, p.id)
+    wbs_conc_map = {row["id"]: row for row in conc["itens_wbs"]}
+
     resultado = []
     for it in itens:
         st_item = it.status_item or "ativo"
         if not incluir_devolvidos and st_item in ("devolvido", "substituido"):
             continue
-        mat = db.query(Material).filter_by(id=it.material_id).first()
-        cat = db.query(Categoria).filter_by(id=mat.categoria_id).first() if mat and mat.categoria_id else None
-        amb = db.query(Ambiente).filter_by(id=it.ambiente_id).first()
-        comprado = db.query(ItemCompra).filter_by(item_projeto_id=it.id).first() is not None
+        meta = get_item_projeto_meta(db, it)
+        c_info = wbs_conc_map.get(it.id)
 
         preco_unit = float(it.preco_unitario_estimado or 0)
         qtd_bruta = float(it.qtd_calculada_bruta or 0)
+        preco_total = round(preco_unit * qtd_bruta, 2)
+        qtd_comp_liq = float(c_info["qtd_comprada_liquida"]) if c_info else 0.0
+        val_real_liq = float(c_info["valor_realizado_liquido"]) if c_info else 0.0
+        comprado = bool(qtd_comp_liq > 0 or meta["comprado_manual"])
 
         resultado.append({
             "id": it.id,
             "projeto_id": p.id,
             "cenario_id": it.cenario_id,
             "ambiente_id": it.ambiente_id,
-            "ambiente_nome": amb.nome if amb else "Geral",
+            "ambiente_nome": meta["ambiente_nome"],
             "material_id": it.material_id,
-            "material_nome": mat.descricao if mat else "Material desconhecido",
-            "fabricante": mat.fabricante if mat else None,
-            "classe": cat.classe if cat else None,
-            "tipo": cat.tipo if cat else None,
-            "unidade": mat.unidade_venda if mat else "un",
+            "material_nome": meta["material_nome"],
+            "fabricante": meta["fabricante"],
+            "classe": meta["classe"],
+            "categoria": meta["categoria"],
+            "tipo": meta["tipo"],
+            "unidade": meta["unidade"],
+            "loja_referencia": meta["loja_referencia"],
+            "origem_item": meta["origem_item"],
+            "comprado_manual": meta["comprado_manual"],
+            "observacoes": meta["observacoes"],
             "quantidade_liquida": float(it.qtd_necessaria_liquida or 0),
             "margem_perda_pct": float(it.margem_perda_pct or 0),
             "quantidade_bruta": qtd_bruta,
             "quantidade_embalagem": it.qtd_embalagem_fechada,
             "preco_unitario": preco_unit,
-            "preco_total": 0.0 if st_item in ("devolvido", "substituido") else round(preco_unit * qtd_bruta, 2),
+            "preco_total": 0.0 if st_item in ("devolvido", "substituido") else preco_total,
             "comprado": comprado,
+            "qtd_comprada_liquida": qtd_comp_liq,
+            "valor_realizado_liquido": val_real_liq,
+            "desvio_valor": float(c_info["desvio_valor"]) if c_info else -preco_total,
+            "desvio_pct": float(c_info["desvio_pct"]) if c_info else 0.0,
+            "status_suprimento": c_info["status_suprimento"] if c_info else ("comprado" if comprado else "pendente"),
+            "compras_vinculadas_count": len(c_info["compras_vinculadas"]) if c_info else 0,
             "status_item": st_item,
             "substitui_item_id": it.substitui_item_id,
             "motivo_devolucao": it.motivo_devolucao,
@@ -702,9 +826,43 @@ def create_projeto(payload: ProjetoCreateIn, db: Session = Depends(get_db)):
         ativo=True,
     )
     db.add(cenario_std)
+    db.flush()
+
+    ambientes_criados = []
+    for idx, amb_in in enumerate(payload.ambientes or []):
+        amb_obj = Ambiente(
+            id=amb_in.id or f"amb-{novo_id}-{idx + 1}",
+            projeto_id=proj.id,
+            nome=amb_in.nome,
+            area_piso=amb_in.area_piso or 0.0,
+            area_parede=amb_in.area_parede or 0.0,
+            perimetro=amb_in.perimetro or 0.0,
+        )
+        db.add(amb_obj)
+        ambientes_criados.append({"id": amb_obj.id, "nome": amb_obj.nome})
+
+    for idx, et_in in enumerate(payload.etapas or []):
+        et_obj = EtapaObra(
+            id=f"et-{novo_id}-{idx + 1}",
+            projeto_id=proj.id,
+            nome_etapa=et_in.nome,
+            semana_cronograma=et_in.ordem or (idx + 1),
+            data_inicio_prevista=et_in.data_inicio,
+            data_fim_prevista=et_in.data_fim,
+            percentual_concluido=et_in.percentual_avanco or 0,
+            status=et_in.status or "Não Iniciada",
+        )
+        db.add(et_obj)
+
     db.commit()
 
-    return {"status": "sucesso", "mensagem": "Projeto criado com sucesso", "projeto_id": proj.id}
+    return {
+        "status": "sucesso",
+        "mensagem": "Projeto criado com sucesso",
+        "projeto_id": proj.id,
+        "cenario_id": cenario_std.id,
+        "ambientes": ambientes_criados,
+    }
 
 
 @router.put("/projetos/{projeto_id}")
@@ -741,6 +899,76 @@ def delete_projeto(projeto_id: str, db: Session = Depends(get_db)):
     return {"status": "sucesso", "mensagem": f"Projeto {projeto_id} excluído"}
 
 
+@router.post("/projetos/{projeto_id}/ambientes")
+def create_ambiente_projeto(projeto_id: str, payload: AmbienteCreateIn, db: Session = Depends(get_db)):
+    """Cria um novo ambiente dentro da fase/obra."""
+    proj = db.query(Projeto).filter_by(id=projeto_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado")
+    amb = Ambiente(
+        id=payload.id or f"amb-{projeto_id}-{int(datetime.utcnow().timestamp())}",
+        projeto_id=proj.id,
+        nome=payload.nome,
+        area_piso=payload.area_piso,
+        area_parede=payload.area_parede,
+        perimetro=payload.perimetro,
+    )
+    db.add(amb)
+    db.commit()
+    return {
+        "status": "sucesso",
+        "ambiente": {
+            "id": amb.id,
+            "nome": amb.nome,
+            "area_piso": float(amb.area_piso or 0),
+            "area_parede": float(amb.area_parede or 0),
+            "perimetro": float(amb.perimetro or 0),
+        },
+    }
+
+
+@router.get("/projetos/{projeto_id}/conciliacao-orcamento")
+def get_conciliacao_orcamento_projeto(projeto_id: str, db: Session = Depends(get_db)):
+    """Retorna a conciliação fechada entre Orçamento (WBS + Tetos) e Compras (NFs/Itens) da fase."""
+    return get_conciliacao_fase(db, projeto_id)
+
+
+@router.post("/projetos/{projeto_id}/conciliacao-orcamento/auto-vincular")
+def post_auto_conciliar_orcamento(
+    projeto_id: str,
+    payload: AutoConciliarFaseIn,
+    db: Session = Depends(get_db),
+):
+    """Executa preview ou aplicação em lote de conciliação automática entre itens de NF e WBS da fase."""
+    res = auto_conciliar_fase(
+        db=db,
+        projeto_id=projeto_id,
+        limiar_confianca=payload.limiar_confianca,
+        promover_avulsos=payload.promover_avulsos,
+        dry_run=payload.dry_run,
+    )
+    if not payload.dry_run:
+        db.commit()
+    return res
+
+
+@router.post("/projetos/{projeto_id}/conciliacao-orcamento/sincronizar-tetos")
+def post_sincronizar_tetos_fase(
+    projeto_id: str,
+    payload: SincronizarTetosFaseIn,
+    db: Session = Depends(get_db),
+):
+    """Sincroniza explicitamente os tetos da fase (materiais, mão de obra opcional e teto global)."""
+    res = sincronizar_tetos_fase(
+        db=db,
+        projeto_id=projeto_id,
+        modo=payload.modo,
+        sincronizar_mao_obra=payload.sincronizar_mao_obra,
+    )
+    db.commit()
+    return res
+
+
 @router.post("/projetos/{projeto_id}/itens")
 def add_item_projeto(projeto_id: str, payload: ItemProjetoCreateIn, db: Session = Depends(get_db)):
     """Adiciona um novo material ao WBS de um projeto calculando perda técnica."""
@@ -752,23 +980,65 @@ def add_item_projeto(projeto_id: str, payload: ItemProjetoCreateIn, db: Session 
     if not cenario_id:
         cen = db.query(Cenario).filter_by(projeto_id=proj.id, ativo=True).first()
         if not cen:
-            raise HTTPException(status_code=400, detail="Projeto não possui cenário ativo")
+            cen = db.query(Cenario).filter_by(projeto_id=proj.id).first()
+        if not cen:
+            cen = Cenario(id=f"cenario-{proj.id}-std", projeto_id=proj.id, nome="Cenário Executivo Padrão", ativo=True)
+            db.add(cen)
+            db.flush()
         cenario_id = cen.id
+
+    amb_id = payload.ambiente_id
+    if amb_id:
+        amb = db.query(Ambiente).filter_by(id=amb_id, projeto_id=proj.id).first()
+        if not amb:
+            amb = None
+    else:
+        amb = None
+    if not amb:
+        amb = db.query(Ambiente).filter_by(projeto_id=proj.id).first()
+        if not amb:
+            amb = Ambiente(id=f"amb-{proj.id}-geral", projeto_id=proj.id, nome="Área Geral / Obra")
+            db.add(amb)
+            db.flush()
+        amb_id = amb.id
+
+    mat = db.query(Material).filter_by(id=payload.material_id).first() if payload.material_id else None
+    if not mat:
+        mat = db.query(Material).first()
+    if not mat:
+        raise HTTPException(status_code=400, detail="Catálogo de materiais vazio")
 
     # Cálculo da quantidade bruta com perda
     margem = payload.margem_perda_pct
     qtd_liquida = payload.qtd_necessaria_liquida
     qtd_bruta = round(qtd_liquida * (1.0 + (margem / 100.0)), 2)
 
+    cl_obj = resolve_classe(
+        db,
+        classe_id=payload.classe_id,
+        classe_nome=payload.classe_nome,
+        fallback_diversos=False,
+    )
     novo_item = ItemProjeto(
-        ambiente_id=payload.ambiente_id,
-        material_id=payload.material_id,
+        ambiente_id=amb_id,
+        material_id=mat.id,
         cenario_id=cenario_id,
         qtd_necessaria_liquida=qtd_liquida,
         margem_perda_pct=margem,
         qtd_calculada_bruta=qtd_bruta,
         qtd_embalagem_fechada=payload.qtd_embalagem_fechada or 1,
         preco_unitario_estimado=payload.preco_unitario_estimado,
+        descricao_item=payload.descricao_item,
+        fabricante_item=payload.fabricante_item,
+        classe_id=cl_obj.id if cl_obj else None,
+        classe_nome=cl_obj.nome if cl_obj else (canonical_classe(payload.classe_nome) if payload.classe_nome else None),
+        categoria_nome=payload.categoria_nome,
+        tipo_nome=payload.tipo_nome,
+        unidade=payload.unidade or mat.unidade_venda or "un",
+        loja_referencia=payload.loja_referencia,
+        origem_item=payload.origem_item or "orcamento_base",
+        comprado_manual=bool(payload.comprado_manual),
+        observacoes=payload.observacoes,
     )
     db.add(novo_item)
     db.commit()
@@ -777,7 +1047,7 @@ def add_item_projeto(projeto_id: str, payload: ItemProjetoCreateIn, db: Session 
 
 @router.put("/projetos/{projeto_id}/itens/{item_id}")
 def update_item_projeto(projeto_id: str, item_id: str, payload: ItemProjetoUpdateIn, db: Session = Depends(get_db)):
-    """Atualiza quantidade, perda técnica ou preço de um item do WBS."""
+    """Atualiza quantidade, perda técnica, descrição, classificação ou preço de um item do WBS."""
     item = db.query(ItemProjeto).filter_by(id=item_id).first()
     if not item:
         raise HTTPException(status_code=404, detail="Item de projeto não encontrado")
@@ -792,6 +1062,34 @@ def update_item_projeto(projeto_id: str, item_id: str, payload: ItemProjetoUpdat
         item.preco_unitario_estimado = payload.preco_unitario_estimado
     if payload.ambiente_id is not None:
         item.ambiente_id = payload.ambiente_id
+    if payload.descricao_item is not None:
+        item.descricao_item = payload.descricao_item
+    if payload.fabricante_item is not None:
+        item.fabricante_item = payload.fabricante_item
+    if payload.classe_id is not None or payload.classe_nome is not None:
+        cl_upd = resolve_classe(
+            db,
+            classe_id=payload.classe_id,
+            classe_nome=payload.classe_nome,
+            fallback_diversos=True,
+        )
+        if cl_upd:
+            item.classe_id = cl_upd.id
+            item.classe_nome = cl_upd.nome
+    if payload.categoria_nome is not None:
+        item.categoria_nome = payload.categoria_nome
+    if payload.tipo_nome is not None:
+        item.tipo_nome = payload.tipo_nome
+    if payload.unidade is not None:
+        item.unidade = payload.unidade
+    if payload.loja_referencia is not None:
+        item.loja_referencia = payload.loja_referencia
+    if payload.origem_item is not None:
+        item.origem_item = payload.origem_item
+    if payload.comprado_manual is not None:
+        item.comprado_manual = payload.comprado_manual
+    if payload.observacoes is not None:
+        item.observacoes = payload.observacoes
 
     # Recalcular quantidade bruta
     liq = float(item.qtd_necessaria_liquida or 0)
@@ -832,6 +1130,13 @@ def delete_item_projeto(projeto_id: str, item_id: str, db: Session = Depends(get
     if not item:
         raise HTTPException(status_code=404, detail="Item de projeto não encontrado")
 
+    linked_ics = db.query(ItemCompra).filter_by(item_projeto_id=item.id).count()
+    if linked_ics > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Não é possível excluir este item WBS: existem {linked_ics} item(ns) de NF vinculados a ele.",
+        )
+
     db.delete(item)
     db.commit()
     return {"status": "sucesso", "mensagem": "Item removido com sucesso"}
@@ -860,31 +1165,6 @@ def _normalize_etapa_id(raw_id: str) -> str:
 
 class EtapasBatchIn(BaseModel):
     etapas: List[EtapaSyncIn] = []
-
-
-class ServicoSyncItemIn(BaseModel):
-    id: str
-    prestador_nome: str
-    escopo_etapa: str
-    valor_contratado: float = 0.0
-    status: str = "Em Andamento"
-
-
-class PagamentoServicoSyncIn(BaseModel):
-    id: str
-    servico_mo_id: str
-    prestador_nome: str
-    data_pagamento: date
-    valor_pago: float
-    forma_pagamento: str = "Pix"
-    status: str = "Pago"
-    observacoes: Optional[str] = None
-
-
-class ServicosProjetoSyncIn(BaseModel):
-    cliente_id: Optional[str] = None
-    servicos: List[ServicoSyncItemIn] = []
-    pagamentos: List[PagamentoServicoSyncIn] = []
 
 
 def _map_etapa_status_to_db(status_str: str) -> str:
@@ -950,100 +1230,6 @@ def sync_etapas_projeto(projeto_id: str, payload: EtapasBatchIn, db: Session = D
 
     db.commit()
     return {"status": "sucesso", "total_etapas": len(payload.etapas)}
-
-
-@router.put("/projetos/{projeto_id}/servicos-sync")
-def sync_servicos_projeto(projeto_id: str, payload: ServicosProjetoSyncIn, db: Session = Depends(get_db)):
-    """Sincroniza serviços/mão de obra e respectivos pagamentos da sub-obra sem exigir ALTER TABLE."""
-    proj = db.query(Projeto).filter_by(id=projeto_id).first()
-    if not proj:
-        raise HTTPException(status_code=404, detail="Projeto não encontrado")
-
-    cliente_id = payload.cliente_id or proj.cliente_id
-    pago_por_servico: Dict[str, float] = {}
-    for pag in payload.pagamentos:
-        if (pag.status or "").lower().strip() == "pago":
-            pago_por_servico[pag.servico_mo_id] = round(
-                pago_por_servico.get(pag.servico_mo_id, 0.0) + float(pag.valor_pago or 0.0), 2
-            )
-
-    incoming_srv_ids = {s.id for s in payload.servicos}
-    existing_srvs = db.query(ServicoMaoObra).filter_by(projeto_id=projeto_id).all()
-    existing_srv_map = {s.id: s for s in existing_srvs}
-
-    incoming_pag_ids = {p.id for p in payload.pagamentos}
-    existing_pags = db.query(PagamentoMaoObra).filter_by(projeto_id=projeto_id).all()
-    existing_pag_map = {p.id: p for p in existing_pags}
-
-    for old_p in existing_pags:
-        if old_p.id not in incoming_pag_ids:
-            db.delete(old_p)
-    db.flush()
-
-    for old_s in existing_srvs:
-        if old_s.id not in incoming_srv_ids:
-            db.query(PagamentoMaoObra).filter_by(servico_mo_id=old_s.id).update({"servico_mo_id": None})
-            db.delete(old_s)
-    db.flush()
-
-    for s in payload.servicos:
-        pago_acum = pago_por_servico.get(s.id, 0.0)
-        row = existing_srv_map.get(s.id)
-        if row:
-            row.prestador_nome = s.prestador_nome[:120]
-            row.escopo_etapa = s.escopo_etapa[:200]
-            row.valor_contratado = s.valor_contratado
-            row.valor_pago_acumulado = pago_acum
-            row.status = s.status[:30]
-        else:
-            db.add(
-                ServicoMaoObra(
-                    id=s.id,
-                    projeto_id=projeto_id,
-                    prestador_nome=s.prestador_nome[:120],
-                    escopo_etapa=s.escopo_etapa[:200],
-                    valor_contratado=s.valor_contratado,
-                    valor_pago_acumulado=pago_acum,
-                    status=s.status[:30],
-                )
-            )
-    db.flush()
-
-    for p in payload.pagamentos:
-        srv_ref = p.servico_mo_id if p.servico_mo_id in incoming_srv_ids else None
-        row = existing_pag_map.get(p.id)
-        if row:
-            row.cliente_id = cliente_id
-            row.projeto_id = projeto_id
-            row.servico_mo_id = srv_ref
-            row.prestador_nome = p.prestador_nome[:120]
-            row.data_pagamento = p.data_pagamento
-            row.valor_pago = p.valor_pago
-            row.forma_pagamento = p.forma_pagamento[:30]
-            row.status = p.status[:20]
-            row.observacoes = p.observacoes
-        else:
-            db.add(
-                PagamentoMaoObra(
-                    id=p.id,
-                    cliente_id=cliente_id,
-                    projeto_id=projeto_id,
-                    servico_mo_id=srv_ref,
-                    prestador_nome=p.prestador_nome[:120],
-                    data_pagamento=p.data_pagamento,
-                    valor_pago=p.valor_pago,
-                    forma_pagamento=p.forma_pagamento[:30],
-                    status=p.status[:20],
-                    observacoes=p.observacoes,
-                )
-            )
-
-    db.commit()
-    return {
-        "status": "sucesso",
-        "total_servicos": len(payload.servicos),
-        "total_pagamentos": len(payload.pagamentos),
-    }
 
 
 @router.get("/resumo-obra-2026")

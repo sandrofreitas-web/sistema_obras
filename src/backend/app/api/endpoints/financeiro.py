@@ -6,6 +6,9 @@ from datetime import date
 
 from app.core.database import get_db
 from app.models.entities import (
+    Categoria,
+    Cenario,
+    ClasseMaterial,
     Cliente,
     Projeto,
     Fornecedor,
@@ -14,7 +17,9 @@ from app.models.entities import (
     ParcelaPagamento,
     ItemCompra,
     ItemDevolucao,
+    ItemProjeto,
     ServicoMaoObra,
+    ServicoAlocacaoFase,
     PagamentoMaoObra,
     RegistroAuditoria,
     Material,
@@ -28,6 +33,8 @@ from app.api.schemas import (
     ConfirmarIngestaoNFIn,
     DevolucaoCompraIn,
     AplicarCreditoIn,
+    VincularItemCompraWbsIn,
+    PromoverItemCompraWbsIn,
 )
 from app.services.invoice_agent import process_invoice_file
 from app.services.devolucao_service import (
@@ -45,6 +52,18 @@ from app.services.nf_split_service import (
     serialize_alocacoes_compra,
     signed_nf_value,
 )
+from app.services.servico_service import (
+    get_projeto_servicos_valores,
+    serialize_servico,
+)
+from app.services.orcamento_sync_service import (
+    canonical_classe,
+    get_item_projeto_meta,
+    infer_classe_from_descricao,
+    promover_item_compra_para_wbs,
+    vincular_item_compra_wbs,
+)
+from app.services.taxonomia_service import get_classes_ordered, resolve_classe
 
 router = APIRouter()
 
@@ -113,9 +132,41 @@ def _serialize_itens_compra(db: Session, compra_id: str) -> List[Dict[str, Any]]
                 })
             return out_dev
 
+    mat_ids = [it.material_id for it in itens_db if it.material_id]
+    ip_ids = [it.item_projeto_id for it in itens_db if it.item_projeto_id]
+    mats_map = {m.id: m for m in db.query(Material).filter(Material.id.in_(mat_ids)).all()} if mat_ids else {}
+    ips_map = {ip.id: ip for ip in db.query(ItemProjeto).filter(ItemProjeto.id.in_(ip_ids)).all()} if ip_ids else {}
+    classes_map = {c.id: c for c in get_classes_ordered(db)}
+    cats_map = {c.id: c for c in db.query(Categoria).all()}
+
     out: List[Dict[str, Any]] = []
     for it in itens_db:
-        mat = db.query(Material).filter_by(id=it.material_id).first()
+        mat = mats_map.get(it.material_id)
+        ip_nome = None
+        ip_classe = None
+        ip_classe_id = None
+        if it.item_projeto_id and it.item_projeto_id in ips_map:
+            ip = ips_map[it.item_projeto_id]
+            meta = get_item_projeto_meta(db, ip, mats_by_id=mats_map, cats_by_id=cats_map, classes_by_id=classes_map)
+            ip_nome = meta["material_nome"]
+            ip_classe = meta["classe"]
+            ip_classe_id = meta["classe_id"]
+
+        if it.classe_id and it.classe_id in classes_map:
+            classe_id_eff = it.classe_id
+            classe_str_eff = classes_map[it.classe_id].nome
+        elif ip_classe_id:
+            classe_id_eff = ip_classe_id
+            classe_str_eff = ip_classe
+        else:
+            cl_res = resolve_classe(
+                db,
+                classe_nome=it.classe_classificacao or infer_classe_from_descricao(it.descricao_nf, db=db),
+                fallback_diversos=True,
+            )
+            classe_id_eff = cl_res.id if cl_res else None
+            classe_str_eff = cl_res.nome if cl_res else "Materiais Diversos"
+
         qtd_comp = float(it.qtd_comprada or 0)
         qtd_dev = float(it.qtd_devolvida or 0)
         v_unit = float(it.preco_unitario_real or 0)
@@ -123,6 +174,10 @@ def _serialize_itens_compra(db: Session, compra_id: str) -> List[Dict[str, Any]]
             "id": it.id,
             "material_id": it.material_id,
             "item_projeto_id": it.item_projeto_id,
+            "item_projeto_nome": ip_nome,
+            "item_projeto_classe": ip_classe,
+            "classe_id": classe_id_eff,
+            "classe_classificacao": classe_str_eff,
             "descricao": it.descricao_nf or (mat.descricao if mat else "Item da NF"),
             "qtd_comprada": qtd_comp,
             "qtd_devolvida": qtd_dev,
@@ -272,9 +327,20 @@ def list_compras(
 @router.post("/compras")
 def registrar_compra(payload: CompraIn, db: Session = Depends(get_db)):
     """Registra uma nova compra efetiva (com suporte a alocação única ou split entre fases do cliente)."""
-    forn = db.query(Fornecedor).filter_by(id=payload.fornecedor_id).first()
-    if not forn:
-        raise HTTPException(status_code=404, detail="Fornecedor não encontrado")
+    forn = None
+    if payload.fornecedor_id is not None:
+        forn = db.query(Fornecedor).filter_by(id=payload.fornecedor_id).first()
+        if not forn:
+            raise HTTPException(status_code=404, detail="Fornecedor não encontrado")
+    elif payload.fornecedor_nome and payload.fornecedor_nome.strip():
+        forn_nome = payload.fornecedor_nome.strip()
+        forn = db.query(Fornecedor).filter(Fornecedor.nome.ilike(forn_nome)).first()
+        if not forn:
+            forn = Fornecedor(nome=forn_nome, tipo_parceiro="Loja Física", status="Homologado")
+            db.add(forn)
+            db.flush()
+    else:
+        raise HTTPException(status_code=400, detail="Informe fornecedor_id ou fornecedor_nome.")
 
     _check_duplicate_nf(db, payload.chave_acesso, payload.arquivo_hash_sha256)
 
@@ -288,7 +354,7 @@ def registrar_compra(payload: CompraIn, db: Session = Depends(get_db)):
         cliente_id=res_cli,
         projeto_macro_id=res_macro,
         projeto_id=payload.projeto_id,
-        fornecedor_id=payload.fornecedor_id,
+        fornecedor_id=forn.id,
         numero_nf=payload.numero_nf,
         chave_acesso=payload.chave_acesso,
         arquivo_hash_sha256=payload.arquivo_hash_sha256,
@@ -319,15 +385,48 @@ def registrar_compra(payload: CompraIn, db: Session = Depends(get_db)):
 
     if payload.itens:
         for it in payload.itens:
+            cl_it = resolve_classe(
+                db,
+                classe_id=it.classe_id,
+                classe_nome=it.classe_classificacao or infer_classe_from_descricao(it.descricao_nf, db=db),
+                fallback_diversos=True,
+            )
+            mat_id = it.material_id
+            if not mat_id:
+                desc_clean = (it.descricao_nf or "Material Avulso").strip()[:255]
+                mat = db.query(Material).filter(Material.descricao.ilike(desc_clean)).first()
+                if not mat:
+                    cat = (
+                        db.query(Categoria).filter_by(classe_id=cl_it.id).order_by(Categoria.id).first()
+                        if cl_it
+                        else db.query(Categoria).order_by(Categoria.id).first()
+                    )
+                    mat = Material(
+                        categoria_id=cat.id if cat else None,
+                        descricao=desc_clean,
+                        unidade_venda=(it.unidade or "un").strip() or "un",
+                        fator_embalagem=1.0,
+                    )
+                    db.add(mat)
+                    db.flush()
+                mat_id = mat.id
+            if it.item_projeto_id:
+                ip = db.query(ItemProjeto).filter_by(id=it.item_projeto_id).first()
+                if ip and not cl_it and ip.classe_id:
+                    cl_it = db.query(ClasseMaterial).filter_by(id=ip.classe_id).first()
+                if ip:
+                    ip.comprado = True
             db.add(
                 ItemCompra(
                     compra_id=nova_compra.id,
-                    material_id=it.material_id,
+                    material_id=mat_id,
                     projeto_id=it.projeto_id or payload.projeto_id,
                     descricao_nf=it.descricao_nf,
                     qtd_comprada=it.qtd_comprada,
                     preco_unitario_real=it.preco_unitario_real,
                     item_projeto_id=it.item_projeto_id,
+                    classe_id=cl_it.id if cl_it else None,
+                    classe_classificacao=cl_it.nome if cl_it else None,
                 )
             )
         db.flush()
@@ -623,6 +722,56 @@ def get_repositorio_nfs_cliente(cliente_id: str, db: Session = Depends(get_db)):
             bucket["valor_total"] = round(bucket["valor_total"] + float(p["valor_parcela"]), 2)
             bucket["quantidade_parcelas"] += 1
 
+    totais_servicos_fase_map: Dict[str, float] = {
+        o.id: get_projeto_servicos_valores(db, o.id)["contratado"]
+        for o in obras_cliente
+    }
+
+    # NFS-e de Serviços vinculadas ao cliente (origem_documento == 'nfse' ou numero_nfse preenchido)
+    if obra_ids:
+        alloc_srv_ids = [
+            r[0]
+            for r in db.query(ServicoAlocacaoFase.servico_id)
+            .filter(ServicoAlocacaoFase.projeto_id.in_(obra_ids))
+            .distinct()
+            .all()
+        ]
+        servicos_nfse_db = (
+            db.query(ServicoMaoObra)
+            .filter(
+                (ServicoMaoObra.cliente_id == cliente_id)
+                | (ServicoMaoObra.projeto_id.in_(obra_ids))
+                | (ServicoMaoObra.id.in_(alloc_srv_ids) if alloc_srv_ids else False)
+            )
+            .filter(
+                (ServicoMaoObra.origem_documento == "nfse")
+                | (ServicoMaoObra.numero_nfse.isnot(None))
+            )
+            .order_by(desc(ServicoMaoObra.data_inicio), desc(ServicoMaoObra.criado_em))
+            .all()
+        )
+    else:
+        servicos_nfse_db = (
+            db.query(ServicoMaoObra)
+            .filter(ServicoMaoObra.cliente_id == cliente_id)
+            .filter(
+                (ServicoMaoObra.origem_documento == "nfse")
+                | (ServicoMaoObra.numero_nfse.isnot(None))
+            )
+            .order_by(desc(ServicoMaoObra.data_inicio), desc(ServicoMaoObra.criado_em))
+            .all()
+        )
+
+    notas_servicos = [serialize_servico(db, s) for s in servicos_nfse_db]
+    valor_total_servicos_nfse = round(
+        sum(float(s["valor_contratado_total"] or 0) for s in notas_servicos), 2
+    )
+    nfse_fase_map: Dict[str, float] = {}
+    for ns in notas_servicos:
+        for al in ns.get("alocacoes", []):
+            pid = al["projeto_id"]
+            nfse_fase_map[pid] = round(nfse_fase_map.get(pid, 0.0) + float(al["valor_alocado"] or 0), 2)
+
     totais_por_fase = [
         {
             "projeto_id": o.id,
@@ -630,6 +779,8 @@ def get_repositorio_nfs_cliente(cliente_id: str, db: Session = Depends(get_db)):
             "nome": o.nome,
             "status": o.status,
             "total_alocado": get_projeto_compras_valor(db, o.id),
+            "total_servicos_nfse": nfse_fase_map.get(o.id, 0.0),
+            "total_servicos_geral": totais_servicos_fase_map.get(o.id, 0.0),
         }
         for o in obras_cliente
     ]
@@ -640,6 +791,7 @@ def get_repositorio_nfs_cliente(cliente_id: str, db: Session = Depends(get_db)):
         2,
     )
 
+    valor_liquido_materiais = round(total_compras - total_devolucoes, 2)
     return {
         "cliente": {
             "id": cliente.id,
@@ -650,13 +802,17 @@ def get_repositorio_nfs_cliente(cliente_id: str, db: Session = Depends(get_db)):
             "total_nfs": len(nfs_serializadas),
             "valor_total_compras": round(total_compras, 2),
             "valor_devolucoes": round(total_devolucoes, 2),
-            "valor_liquido": round(total_compras - total_devolucoes, 2),
+            "valor_liquido": valor_liquido_materiais,
             "nfs_rateadas": nfs_rateadas,
             "nfs_pendentes_alocacao": nfs_pendentes_alocacao,
             "creditos_disponiveis_total": creditos_disponiveis,
+            "total_nfse_servicos": len(notas_servicos),
+            "valor_total_servicos_nfse": valor_total_servicos_nfse,
+            "valor_total_geral_nfs": round(valor_liquido_materiais + valor_total_servicos_nfse, 2),
         },
         "totais_por_fase": totais_por_fase,
         "notas_fiscais": nfs_serializadas,
+        "notas_servicos": notas_servicos,
         "creditos": creditos_lista,
         "cronograma_desembolso": sorted(cronograma_map.values(), key=lambda x: x["mes_chave"]),
     }
@@ -676,7 +832,7 @@ def scan_repositorio_cliente(
     )
 
 
-@router.get("/relatorios/executivo-financeiro")
+@router.get("/relatorios/executivo-financeiro", deprecated=True)
 def get_relatorio_executivo_financeiro(projeto_id: Optional[str] = None, db: Session = Depends(get_db)):
     """
     Retorna o balanço executivo consolidado da obra considerando alocações/splits de NFs.
@@ -690,9 +846,9 @@ def get_relatorio_executivo_financeiro(projeto_id: Optional[str] = None, db: Ses
     if total_compras_count == 0:
         total_compras_count = db.query(Compra).filter_by(projeto_id=projeto.id).count()
 
-    servicos_mo = db.query(ServicoMaoObra).filter_by(projeto_id=projeto.id).all()
-    total_mo_contratado = sum(float(m.valor_contratado) for m in servicos_mo)
-    total_mo_pago = sum(float(m.valor_pago_acumulado) for m in servicos_mo)
+    mo_vals = get_projeto_servicos_valores(db, projeto.id)
+    total_mo_contratado = mo_vals["contratado"]
+    total_mo_pago = mo_vals["pago"]
 
     total_comprometido_geral = total_materiais_realizado + total_mo_contratado
     saldo_restante_orcamento = float(projeto.orcamento_teto or 0) - total_comprometido_geral
@@ -731,68 +887,58 @@ def get_relatorio_executivo_financeiro(projeto_id: Optional[str] = None, db: Ses
 
 @router.get("/clientes/{cliente_id}/mao-de-obra")
 def get_mao_de_obra_cliente(cliente_id: str, db: Session = Depends(get_db)):
-    """Retorna contratos de mão de obra e histórico de pagamentos datados do cliente."""
+    """Retorna contratos de mão de obra/serviços (sem duplicidade, com rateios) e pagamentos datados do cliente."""
+    from app.api.endpoints.servicos import get_servicos_cliente
+
+    data = get_servicos_cliente(cliente_id=cliente_id, db=db)
     obras = db.query(Projeto).filter_by(cliente_id=cliente_id).all()
-    obra_ids = [o.id for o in obras]
     obra_map = {o.id: o for o in obras}
 
-    contratos = (
-        db.query(ServicoMaoObra).filter(ServicoMaoObra.projeto_id.in_(obra_ids)).all()
-        if obra_ids
-        else []
-    )
-    pagamentos = (
-        db.query(PagamentoMaoObra)
-        .filter(PagamentoMaoObra.cliente_id == cliente_id)
-        .order_by(PagamentoMaoObra.data_pagamento)
-        .all()
-    )
-
-    total_contratado = round(sum(float(c.valor_contratado or 0) for c in contratos), 2)
-    total_pago = round(
-        sum(float(p.valor_pago or 0) for p in pagamentos if (p.status or "").lower() == "pago"),
-        2,
-    )
-    total_programado = round(
-        sum(float(p.valor_pago or 0) for p in pagamentos if (p.status or "").lower() != "pago"),
-        2,
-    )
+    contratos_out = []
+    for s in data["servicos"]:
+        if s["status"] == "cancelado":
+            continue
+        alocs = s.get("alocacoes") or []
+        first_pid = s.get("projeto_id") or (alocs[0]["projeto_id"] if alocs else None)
+        cods = [a["codigo_obra"] or a["projeto_nome"] for a in alocs if a.get("codigo_obra") or a.get("projeto_nome")]
+        contratos_out.append({
+            "id": s["id"],
+            "projeto_id": first_pid,
+            "codigo_obra": " / ".join(cods) if len(cods) > 1 else (obra_map[first_pid].codigo_obra if first_pid in obra_map else None),
+            "projeto_nome": obra_map[first_pid].nome if first_pid in obra_map else None,
+            "prestador_nome": s["prestador_nome"],
+            "escopo_etapa": s["titulo"] or s["escopo_etapa"],
+            "valor_contratado": float(s["valor_contratado_total"] or 0),
+            "valor_pago_acumulado": float(s["valor_pago"] or 0),
+            "status": s["status_label"],
+            "is_split": s["is_split"],
+            "alocacoes": alocs,
+            "origem_documento": s["origem_documento"],
+            "numero_nfse": s["numero_nfse"],
+        })
 
     return {
         "cliente_id": cliente_id,
         "resumo": {
-            "total_contratado": total_contratado,
-            "total_pago": total_pago,
-            "total_programado": total_programado,
-            "saldo_restante": round(max(0.0, total_contratado - total_pago), 2),
+            "total_contratado": data["resumo"]["total_contratado"],
+            "total_pago": data["resumo"]["total_pago"],
+            "total_programado": data["resumo"]["total_programado"],
+            "saldo_restante": data["resumo"]["saldo_restante"],
         },
-        "contratos": [
-            {
-                "id": c.id,
-                "projeto_id": c.projeto_id,
-                "codigo_obra": obra_map[c.projeto_id].codigo_obra if c.projeto_id in obra_map else None,
-                "projeto_nome": obra_map[c.projeto_id].nome if c.projeto_id in obra_map else None,
-                "prestador_nome": c.prestador_nome,
-                "escopo_etapa": c.escopo_etapa,
-                "valor_contratado": float(c.valor_contratado or 0),
-                "valor_pago_acumulado": float(c.valor_pago_acumulado or 0),
-                "status": c.status,
-            }
-            for c in contratos
-        ],
+        "contratos": contratos_out,
         "pagamentos": [
             {
-                "id": p.id,
-                "projeto_id": p.projeto_id,
-                "servico_mo_id": p.servico_mo_id,
-                "prestador_nome": p.prestador_nome,
-                "data_pagamento": str(p.data_pagamento),
-                "valor_pago": float(p.valor_pago or 0),
-                "forma_pagamento": p.forma_pagamento,
-                "status": p.status,
-                "observacoes": p.observacoes,
+                "id": p["id"],
+                "projeto_id": p["projeto_id"],
+                "servico_mo_id": p["servico_mo_id"],
+                "prestador_nome": p["prestador_nome"],
+                "data_pagamento": p["data_pagamento"],
+                "valor_pago": float(p["valor_integral"] or p["valor_pago"] or 0),
+                "forma_pagamento": p["forma_pagamento_label"],
+                "status": p["status_label"],
+                "observacoes": p["observacoes"] or p["descricao_parcela"],
             }
-            for p in pagamentos
+            for p in data["pagamentos"]
         ],
     }
 
@@ -870,6 +1016,10 @@ def confirmar_compra_ingestao(payload: ConfirmarIngestaoNFIn, db: Session = Depe
     cond, num_parcelas = resolve_condicao_pagamento(
         payload.forma_pagamento, payload.condicao_pagamento, payload.quantidade_parcelas
     )
+    repo_path = payload.arquivo_repositorio_path
+    if repo_path and "/" not in repo_path and "\\" not in repo_path:
+        repo_path = f"04. Rep_NFs/Materiais/{repo_path}"
+
     nova_compra = Compra(
         cliente_id=res_cli,
         projeto_macro_id=res_macro,
@@ -878,7 +1028,7 @@ def confirmar_compra_ingestao(payload: ConfirmarIngestaoNFIn, db: Session = Depe
         numero_nf=payload.numero_nf,
         chave_acesso=payload.chave_acesso,
         arquivo_hash_sha256=payload.arquivo_hash_sha256,
-        arquivo_repositorio_path=payload.arquivo_repositorio_path,
+        arquivo_repositorio_path=repo_path,
         tipo_documento=payload.tipo_documento or "compra",
         compra_origem_id=payload.compra_origem_id,
         data_compra=payload.data_compra,
@@ -925,16 +1075,44 @@ def confirmar_compra_ingestao(payload: ConfirmarIngestaoNFIn, db: Session = Depe
             )
             v_unit_real = round(base_liq / max(float(it.quantidade or 1), 1.0), 2)
 
+        item_projeto_id_valid = None
+        if it.item_projeto_id_sugerido:
+            cand_ip = db.query(ItemProjeto).filter_by(id=it.item_projeto_id_sugerido).first()
+            if cand_ip:
+                cand_cen = db.query(Cenario).filter_by(id=cand_ip.cenario_id).first()
+                if not dest_proj or not cand_cen or cand_cen.projeto_id == dest_proj:
+                    item_projeto_id_valid = cand_ip.id
+
+        raw_classe = (
+            it.categoria_sugerida
+            if it.categoria_sugerida and it.categoria_sugerida != "Materiais"
+            else infer_classe_from_descricao(it.descricao, db=db)
+        )
+        cl_item_obj = resolve_classe(db, classe_nome=raw_classe, fallback_diversos=True)
+        classe_item = cl_item_obj.nome
+
         item_compra = ItemCompra(
             compra_id=nova_compra.id,
             material_id=material.id if material else "mat-gen-01",
-            item_projeto_id=it.item_projeto_id_sugerido,
+            item_projeto_id=item_projeto_id_valid,
             projeto_id=dest_proj,
             descricao_nf=it.descricao,
             qtd_comprada=it.quantidade,
             preco_unitario_real=v_unit_real,
+            classe_id=cl_item_obj.id,
+            classe_classificacao=classe_item,
         )
         db.add(item_compra)
+        db.flush()
+        if getattr(it, "criar_aditivo_wbs", False) and not item_projeto_id_valid and dest_proj:
+            promover_item_compra_para_wbs(
+                db=db,
+                item_compra_id=item_compra.id,
+                classe_id=cl_item_obj.id,
+                classe_nome=classe_item,
+                unidade=it.unidade or "un",
+                descricao_item=it.descricao,
+            )
         itens_registrados_count += 1
     db.flush()
 
@@ -984,3 +1162,44 @@ def confirmar_compra_ingestao(payload: ConfirmarIngestaoNFIn, db: Session = Depe
         "itens_processados": itens_registrados_count,
         "alocacoes": serialize_alocacoes_compra(db, nova_compra.id),
     }
+
+
+@router.patch("/financeiro/itens-compra/{item_compra_id}/vincular-wbs")
+def patch_vincular_item_compra_wbs(
+    item_compra_id: str,
+    payload: VincularItemCompraWbsIn,
+    db: Session = Depends(get_db),
+):
+    """Vincula, altera classe ou desvincula um ItemCompra a um ItemProjeto (WBS) da mesma fase."""
+    res = vincular_item_compra_wbs(
+        db=db,
+        item_compra_id=item_compra_id,
+        item_projeto_id=payload.item_projeto_id,
+        classe_classificacao=payload.classe_classificacao,
+        classe_id=payload.classe_id,
+    )
+    db.commit()
+    return res
+
+
+@router.post("/financeiro/itens-compra/{item_compra_id}/promover-wbs")
+def post_promover_item_compra_wbs(
+    item_compra_id: str,
+    payload: PromoverItemCompraWbsIn,
+    db: Session = Depends(get_db),
+):
+    """Promove um item avulso da NF para item aditivo na WBS da sua fase e já realiza o vínculo."""
+    res = promover_item_compra_para_wbs(
+        db=db,
+        item_compra_id=item_compra_id,
+        ambiente_id=payload.ambiente_id,
+        classe_nome=payload.classe_nome,
+        classe_id=payload.classe_id,
+        categoria_nome=payload.categoria_nome,
+        tipo_nome=payload.tipo_nome,
+        unidade=payload.unidade,
+        descricao_item=payload.descricao_item,
+        observacoes=payload.observacoes,
+    )
+    db.commit()
+    return res

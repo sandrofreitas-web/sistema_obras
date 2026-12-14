@@ -144,26 +144,15 @@ export const MobileCanteiroScreen: React.FC<MobileCanteiroScreenProps> = ({
     }
   };
 
-  // Checkbox local para checklist de conferência de materiais no canteiro (isolado por project.id)
+  // Checklist em memória da sessão do canteiro (isolado por project.id)
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(`canteiro_checklist_${project.id}`);
-      setCheckedItems(saved ? JSON.parse(saved) : {});
-    } catch {
-      setCheckedItems({});
-    }
+    setCheckedItems({});
   }, [project.id]);
 
   const toggleCheckItem = (itemId: string) => {
-    const next = { ...checkedItems, [itemId]: !checkedItems[itemId] };
-    setCheckedItems(next);
-    try {
-      localStorage.setItem(`canteiro_checklist_${project.id}`, JSON.stringify(next));
-    } catch (e) {
-      console.error(e);
-    }
+    setCheckedItems((prev) => ({ ...prev, [itemId]: !prev[itemId] }));
   };
 
   // Cálculo do progresso físico global

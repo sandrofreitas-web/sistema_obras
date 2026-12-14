@@ -12,16 +12,32 @@ from app.core.database import get_db
 from app.models.entities import (
     Fornecedor,
     Categoria,
+    ClasseMaterial,
+    ItemCompra,
+    ItemProjeto,
     Material,
     PrecoCaptura,
 )
 from app.api.schemas import (
     CapturaCompletaIn,
+    CategoriaIn,
+    CategoriaUpdateIn,
+    FornecedorCreateIn,
+    FornecedorUpdateIn,
+    MaterialCreateIn,
+    MaterialUpdateIn,
     OCRAnaliseRequest,
     OCRAnaliseResponse,
     MaterialOut,
     PrecoCapturaOut,
     FornecedorOut,
+)
+from app.services.taxonomia_service import (
+    create_categoria,
+    delete_categoria,
+    get_classes_ordered,
+    get_taxonomia_arvore,
+    update_categoria,
 )
 
 router = APIRouter()
@@ -44,40 +60,158 @@ def list_fornecedores(db: Session = Depends(get_db)):
     ]
 
 
+@router.post("/fornecedores")
+def create_fornecedor(payload: FornecedorCreateIn, db: Session = Depends(get_db)):
+    nome_clean = (payload.nome or "").strip()
+    if not nome_clean:
+        raise HTTPException(status_code=400, detail="Nome do fornecedor é obrigatório.")
+    dup = db.query(Fornecedor).filter(Fornecedor.nome.ilike(nome_clean)).first()
+    if dup:
+        raise HTTPException(status_code=409, detail=f"Fornecedor '{nome_clean}' já cadastrado.")
+    forn = Fornecedor(
+        nome=nome_clean,
+        tipo_parceiro=payload.tipo_parceiro,
+        especialidade=payload.especialidade,
+        cnpj=payload.cnpj,
+        telefone_contato=payload.telefone_contato,
+        endereco=payload.endereco,
+        historico_compras_2024=payload.historico_compras_2024 or 0.0,
+        status=payload.status or "Homologado",
+    )
+    db.add(forn)
+    db.commit()
+    db.refresh(forn)
+    return {
+        "id": forn.id,
+        "nome": forn.nome,
+        "tipo_parceiro": forn.tipo_parceiro,
+        "especialidade": forn.especialidade,
+        "historico_compras_2024": float(forn.historico_compras_2024 or 0),
+        "status": forn.status,
+        "telefone_contato": forn.telefone_contato,
+    }
+
+
+@router.put("/fornecedores/{fornecedor_id}")
+def update_fornecedor(fornecedor_id: int, payload: FornecedorUpdateIn, db: Session = Depends(get_db)):
+    forn = db.query(Fornecedor).filter_by(id=fornecedor_id).first()
+    if not forn:
+        raise HTTPException(status_code=404, detail="Fornecedor não encontrado.")
+    for field in ("nome", "tipo_parceiro", "especialidade", "cnpj", "telefone_contato", "endereco", "historico_compras_2024", "status"):
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(forn, field, val.strip() if isinstance(val, str) else val)
+    db.commit()
+    db.refresh(forn)
+    return {
+        "id": forn.id,
+        "nome": forn.nome,
+        "tipo_parceiro": forn.tipo_parceiro,
+        "especialidade": forn.especialidade,
+        "historico_compras_2024": float(forn.historico_compras_2024 or 0),
+        "status": forn.status,
+        "telefone_contato": forn.telefone_contato,
+    }
+
+
+@router.get("/taxonomia/arvore")
+def get_taxonomia_arvore_endpoint(db: Session = Depends(get_db)):
+    """Retorna as 11 classes canônicas ordenadas com suas categorias (Nível 2)."""
+    return get_taxonomia_arvore(db)
+
+
+@router.post("/taxonomia/categorias")
+def create_taxonomia_categoria(payload: CategoriaIn, db: Session = Depends(get_db)):
+    cat = create_categoria(
+        db=db,
+        classe_id=payload.classe_id,
+        tipo=payload.tipo,
+        unidade_padrao=payload.unidade_padrao,
+        fator_embalagem_padrao=payload.fator_embalagem_padrao,
+        subgrupo=payload.subgrupo,
+    )
+    db.commit()
+    db.refresh(cat)
+    return {
+        "id": cat.id,
+        "classe_id": cat.classe_id,
+        "classe": cat.classe,
+        "subgrupo": cat.subgrupo,
+        "tipo": cat.tipo,
+        "unidade_padrao": cat.unidade_padrao,
+        "fator_embalagem_padrao": float(cat.fator_embalagem_padrao or 1.0),
+    }
+
+
+@router.put("/taxonomia/categorias/{categoria_id}")
+def update_taxonomia_categoria(categoria_id: int, payload: CategoriaUpdateIn, db: Session = Depends(get_db)):
+    cat = update_categoria(
+        db=db,
+        categoria_id=categoria_id,
+        classe_id=payload.classe_id,
+        subgrupo=payload.subgrupo,
+        tipo=payload.tipo,
+        unidade_padrao=payload.unidade_padrao,
+        fator_embalagem_padrao=payload.fator_embalagem_padrao,
+    )
+    db.commit()
+    db.refresh(cat)
+    return {
+        "id": cat.id,
+        "classe_id": cat.classe_id,
+        "classe": cat.classe,
+        "subgrupo": cat.subgrupo,
+        "tipo": cat.tipo,
+        "unidade_padrao": cat.unidade_padrao,
+        "fator_embalagem_padrao": float(cat.fator_embalagem_padrao or 1.0),
+    }
+
+
+@router.delete("/taxonomia/categorias/{categoria_id}")
+def delete_taxonomia_categoria(categoria_id: int, db: Session = Depends(get_db)):
+    delete_categoria(db, categoria_id)
+    db.commit()
+    return {"status": "sucesso", "mensagem": "Categoria removida."}
+
+
 @router.get("/taxonomia")
 def list_taxonomia(db: Session = Depends(get_db)):
-    categorias = db.query(Categoria).order_by(Categoria.classe, Categoria.tipo).all()
+    arvore = get_taxonomia_arvore(db)
     resultado: Dict[str, List[Any]] = {}
-    for c in categorias:
-        if c.classe not in resultado:
-            resultado[c.classe] = []
-        resultado[c.classe].append({
-            "id": c.id,
-            "tipo": c.tipo,
-            "unidade_padrao": c.unidade_padrao,
-            "fator_embalagem_padrao": float(c.fator_embalagem_padrao or 1.0),
-        })
+    for cl in arvore:
+        resultado[cl["nome"]] = [
+            {
+                "id": c["id"],
+                "classe_id": cl["id"],
+                "subgrupo": c["subgrupo"],
+                "tipo": c["tipo"],
+                "unidade_padrao": c["unidade_padrao"],
+                "fator_embalagem_padrao": c["fator_embalagem_padrao"],
+            }
+            for c in cl["categorias"]
+        ]
     return resultado
 
 
 @router.get("/materiais")
 def list_materiais(db: Session = Depends(get_db)):
-    """Lista todos os materiais cadastrados com seus preços mais recentes e fornecedor associado."""
+    """Lista todos os materiais em lote (sem N+1) com classe canônica e histórico de preços."""
     materiais = db.query(Material).order_by(desc(Material.criado_em)).all()
+    cats_by_id = {c.id: c for c in db.query(Categoria).all()}
+    classes_by_id = {c.id: c for c in get_classes_ordered(db)}
+    forns_by_id = {f.id: f for f in db.query(Fornecedor).all()}
+    precos_all = db.query(PrecoCaptura).order_by(desc(PrecoCaptura.data_captura)).all()
+    precos_by_mat: Dict[str, List[PrecoCaptura]] = {}
+    for p in precos_all:
+        precos_by_mat.setdefault(p.material_id, []).append(p)
+
     resultado = []
     for m in materiais:
-        ultimo_preco = (
-            db.query(PrecoCaptura)
-            .filter_by(material_id=m.id)
-            .order_by(desc(PrecoCaptura.data_captura))
-            .first()
-        )
-        cat = db.query(Categoria).filter_by(id=m.categoria_id).first() if m.categoria_id else None
-        forn = (
-            db.query(Fornecedor).filter_by(id=ultimo_preco.fornecedor_id).first()
-            if ultimo_preco
-            else None
-        )
+        hist = precos_by_mat.get(m.id, [])
+        ultimo_preco = hist[0] if hist else None
+        cat = cats_by_id.get(m.categoria_id) if m.categoria_id else None
+        cl = classes_by_id.get(cat.classe_id) if (cat and cat.classe_id) else None
+        forn = forns_by_id.get(ultimo_preco.fornecedor_id) if ultimo_preco else None
 
         resultado.append({
             "id": m.id,
@@ -85,7 +219,10 @@ def list_materiais(db: Session = Depends(get_db)):
             "fabricante": m.fabricante,
             "modelo_sku": m.modelo_sku,
             "categoria_id": m.categoria_id,
-            "categoria_classe": cat.classe if cat else None,
+            "classe_id": cl.id if cl else (cat.classe_id if cat else None),
+            "classe_nome": cl.nome if cl else (cat.classe if cat else None),
+            "categoria_classe": cl.nome if cl else (cat.classe if cat else None),
+            "categoria_subgrupo": cat.subgrupo if cat else None,
             "categoria_tipo": cat.tipo if cat else None,
             "unidade_venda": m.unidade_venda,
             "fator_embalagem": float(m.fator_embalagem or 1.0),
@@ -94,8 +231,82 @@ def list_materiais(db: Session = Depends(get_db)):
             "ultimo_preco_prazo": float(ultimo_preco.preco_prazo) if (ultimo_preco and ultimo_preco.preco_prazo) else None,
             "ultima_loja": forn.nome if forn else None,
             "data_ultima_captura": str(ultimo_preco.data_captura) if ultimo_preco else None,
+            "historico_precos": [
+                {
+                    "id": p.id,
+                    "fornecedor_id": p.fornecedor_id,
+                    "loja": forns_by_id[p.fornecedor_id].nome if p.fornecedor_id in forns_by_id else "Loja",
+                    "preco": float(p.preco_vista),
+                    "preco_prazo": float(p.preco_prazo) if p.preco_prazo is not None else None,
+                    "preco_por_embalagem": float(p.preco_por_embalagem) if p.preco_por_embalagem is not None else None,
+                    "cobertura_por_embalagem": float(p.cobertura_por_embalagem) if p.cobertura_por_embalagem is not None else None,
+                    "observacoes": p.observacoes,
+                    "data": p.data_captura.isoformat() if p.data_captura else None,
+                    "foto_url": p.foto_etiqueta_url,
+                }
+                for p in hist
+            ],
         })
     return resultado
+
+
+@router.post("/materiais")
+def create_material(payload: MaterialCreateIn, db: Session = Depends(get_db)):
+    desc_clean = (payload.descricao or "").strip()
+    if not desc_clean:
+        raise HTTPException(status_code=400, detail="Descrição do material é obrigatória.")
+    if payload.categoria_id is not None:
+        cat = db.query(Categoria).filter_by(id=payload.categoria_id).first()
+        if not cat:
+            raise HTTPException(status_code=404, detail="Categoria não encontrada.")
+    mat = Material(
+        descricao=desc_clean,
+        fabricante=payload.fabricante,
+        modelo_sku=payload.modelo_sku,
+        categoria_id=payload.categoria_id,
+        unidade_venda=payload.unidade_venda or "un",
+        fator_embalagem=payload.fator_embalagem or 1.0,
+        foto_referencia_url=payload.foto_referencia_url,
+    )
+    db.add(mat)
+    db.commit()
+    db.refresh(mat)
+    return {"status": "sucesso", "id": mat.id, "descricao": mat.descricao}
+
+
+@router.put("/materiais/{material_id}")
+def update_material(material_id: str, payload: MaterialUpdateIn, db: Session = Depends(get_db)):
+    mat = db.query(Material).filter_by(id=material_id).first()
+    if not mat:
+        raise HTTPException(status_code=404, detail="Material não encontrado.")
+    if payload.categoria_id is not None:
+        cat = db.query(Categoria).filter_by(id=payload.categoria_id).first()
+        if not cat:
+            raise HTTPException(status_code=404, detail="Categoria não encontrada.")
+    for field in ("descricao", "fabricante", "modelo_sku", "categoria_id", "unidade_venda", "fator_embalagem", "foto_referencia_url"):
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(mat, field, val.strip() if isinstance(val, str) else val)
+    db.commit()
+    return {"status": "sucesso", "id": mat.id}
+
+
+@router.delete("/materiais/{material_id}")
+def delete_material(material_id: str, db: Session = Depends(get_db)):
+    mat = db.query(Material).filter_by(id=material_id).first()
+    if not mat:
+        raise HTTPException(status_code=404, detail="Material não encontrado.")
+    ref_ip = db.query(ItemProjeto).filter_by(material_id=mat.id).count()
+    ref_ic = db.query(ItemCompra).filter_by(material_id=mat.id).count()
+    if ref_ip > 0 or ref_ic > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Material '{mat.descricao}' está em uso ({ref_ip} itens WBS, {ref_ic} itens de NF).",
+        )
+    db.query(PrecoCaptura).filter_by(material_id=mat.id).delete()
+    db.delete(mat)
+    db.commit()
+    return {"status": "sucesso", "mensagem": "Material removido."}
 
 
 @router.post("/captura/analisar", response_model=OCRAnaliseResponse)
@@ -365,14 +576,24 @@ def auto_capturar_etiqueta(payload: OCRAnaliseRequest, db: Session = Depends(get
 
 @router.post("/captura/salvar")
 def salvar_captura_completa(payload: CapturaCompletaIn, db: Session = Depends(get_db)):
-    fornecedor = db.query(Fornecedor).filter_by(id=payload.fornecedor_id).first()
+    fornecedor = None
+    if payload.fornecedor_id:
+        fornecedor = db.query(Fornecedor).filter_by(id=payload.fornecedor_id).first()
+    elif payload.loja and payload.loja.strip():
+        loja_clean = payload.loja.strip()
+        fornecedor = db.query(Fornecedor).filter(Fornecedor.nome.ilike(f"%{loja_clean}%")).first()
+        if not fornecedor:
+            fornecedor = Fornecedor(nome=loja_clean, tipo_parceiro="Loja Física", status="Homologado")
+            db.add(fornecedor)
+            db.flush()
     if not fornecedor:
-        raise HTTPException(status_code=404, detail="Fornecedor não encontrado.")
+        raise HTTPException(status_code=404, detail="Fornecedor não encontrado e loja não informada.")
 
     material = None
-    if payload.modelo_sku:
+    if payload.material_id:
+        material = db.query(Material).filter_by(id=payload.material_id).first()
+    if not material and payload.modelo_sku:
         material = db.query(Material).filter_by(modelo_sku=payload.modelo_sku).first()
-
     if not material:
         material = db.query(Material).filter_by(descricao=payload.descricao.strip()).first()
 
@@ -398,9 +619,12 @@ def salvar_captura_completa(payload: CapturaCompletaIn, db: Session = Depends(ge
 
     novo_preco = PrecoCaptura(
         material_id=material.id,
-        fornecedor_id=payload.fornecedor_id,
+        fornecedor_id=fornecedor.id,
         preco_vista=payload.preco_vista,
         preco_prazo=payload.preco_prazo,
+        preco_por_embalagem=payload.preco_por_embalagem,
+        cobertura_por_embalagem=payload.cobertura_por_embalagem,
+        observacoes=payload.observacoes,
         foto_etiqueta_url=payload.foto_etiqueta_url,
         data_captura=datetime.utcnow(),
     )
@@ -411,6 +635,7 @@ def salvar_captura_completa(payload: CapturaCompletaIn, db: Session = Depends(ge
     return {
         "status": "sucesso",
         "mensagem": "Captura registrada com sucesso!",
+        "preco_id": novo_preco.id,
         "material": {
             "id": material.id,
             "descricao": material.descricao,
@@ -419,9 +644,10 @@ def salvar_captura_completa(payload: CapturaCompletaIn, db: Session = Depends(ge
             "unidade_venda": material.unidade_venda,
             "fator_embalagem": float(material.fator_embalagem or 1.0),
             "loja": fornecedor.nome,
+            "fornecedor_id": fornecedor.id,
             "preco_vista": float(payload.preco_vista),
             "preco_prazo": float(payload.preco_prazo) if payload.preco_prazo else None,
-        }
+        },
     }
 
 
@@ -450,63 +676,3 @@ def list_historico_capturas(db: Session = Depends(get_db)):
             "foto_etiqueta_url": c.foto_etiqueta_url,
         })
     return resultado
-
-
-@router.post("/captura/sincronizar-lote")
-def sincronizar_lote_capturas(itens: List[CapturaCompletaIn], db: Session = Depends(get_db)):
-    salvos = []
-    erros = []
-    for payload in itens:
-        try:
-            fornecedor = db.query(Fornecedor).filter_by(id=payload.fornecedor_id).first()
-            if not fornecedor:
-                erros.append(f"Fornecedor ID {payload.fornecedor_id} não encontrado")
-                continue
-
-            material = None
-            if payload.modelo_sku:
-                material = db.query(Material).filter_by(modelo_sku=payload.modelo_sku).first()
-            if not material:
-                material = db.query(Material).filter_by(descricao=payload.descricao.strip()).first()
-
-            if not material:
-                material = Material(
-                    descricao=payload.descricao.strip(),
-                    fabricante=payload.fabricante,
-                    modelo_sku=payload.modelo_sku,
-                    categoria_id=payload.categoria_id,
-                    unidade_venda=payload.unidade_venda,
-                    fator_embalagem=payload.fator_embalagem,
-                    foto_referencia_url=payload.foto_etiqueta_url,
-                )
-                db.add(material)
-                db.flush()
-            else:
-                if payload.categoria_id and not material.categoria_id:
-                    material.categoria_id = payload.categoria_id
-                if payload.fator_embalagem and material.fator_embalagem == 1.0:
-                    material.fator_embalagem = payload.fator_embalagem
-                if payload.foto_etiqueta_url and not material.foto_referencia_url:
-                    material.foto_referencia_url = payload.foto_etiqueta_url
-
-            novo_preco = PrecoCaptura(
-                material_id=material.id,
-                fornecedor_id=payload.fornecedor_id,
-                preco_vista=payload.preco_vista,
-                preco_prazo=payload.preco_prazo,
-                foto_etiqueta_url=payload.foto_etiqueta_url,
-                data_captura=datetime.utcnow(),
-            )
-            db.add(novo_preco)
-            salvos.append(material.descricao)
-        except Exception as e:
-            erros.append(str(e))
-
-    db.commit()
-    return {
-        "status": "sucesso",
-        "total_recebidos": len(itens),
-        "total_salvos": len(salvos),
-        "itens_salvos": salvos,
-        "erros": erros,
-    }

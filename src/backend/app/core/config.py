@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     LOG_LEVEL: str = "info"
     GEMINI_API_KEY: Optional[str] = None
+    CORS_ORIGINS: str = "*"
     
     class Config:
         env_file = ".env"

@@ -42,25 +42,18 @@ O sistema opera com o caso real da **Igreja Cristã Evangélica Nova Vida**, est
 
 ---
 
-## 📱 Acesso Mobile & PWA Offline-First no Celular
+## 🔌 Arquitetura Backend-First (PostgreSQL Fonte Única) & Acesso Web/Mobile
 
-O aplicativo é um **PWA (Progressive Web App) Offline-First**, projetado para que **o celular funcione 100% de forma autônoma mesmo sem conexão à internet e com backend indisponível**:
+O aplicativo opera em arquitetura **Backend-First** conectada diretamente à API FastAPI e ao **PostgreSQL 16** (fonte única da verdade), utilizando `@tanstack/react-query` para cache, deduplicação de requisições e exibição explícita de erros HTTP, além de `sessionStorage` apenas para seleção de contexto de navegação:
 
-* **URL Oficial com HTTPS Seguro (PWA / Mobile):**  
+* **URL Oficial com HTTPS Seguro:**  
   👉 **`https://ubuntu-server.tail01de12.ts.net`**  
-  *(Servido via Tailscale Serve com certificado SSL Let's Encrypt nativo e cadeado verde).*
+  *(Servido via Tailscale Serve com certificado SSL Let's Encrypt nativo).*
 * **Hospedagem 24/7:** Executado no **Home Lab (Notebook Dell)** (`192.168.15.176`), preservando integralmente os recursos da VPS Oracle-SGM.
-* **Operação Externa em Lojas/Canteiro:** O objetivo em trânsito é **exclusivamente a captura ágil de informações** (fotos de etiquetas, preços à vista/a prazo e anotações de quantitativos), gravadas localmente no dispositivo (IndexedDB/Service Worker). Não é exigida conectividade síncrona instantânea.
+* **Taxonomia Única (11 Classes Canônicas):** Classes padronizadas em `classe_material` (`ordem 10..110`, incluindo `Esquadrias & Vidraçaria` e `Materiais Diversos`) compartilhadas entre Catálogo, Orçamento WBS, Conciliação de NFs e Relatório PDF.
+* **Relatório Executivo Unificado (JSON + PDF A4):** Consolidação direta em Python puro (`ReportLab`) em `GET /api/v2/relatorios/executivo` e `GET /api/v2/relatorios/executivo/pdf` com seleção livre de fases do cliente e alternância **Visão Executiva / Visão Analítica Completa**.
 * **Acesso na Rede Local (Wi-Fi de Casa):** `http://192.168.15.176:3080`
 * **Swagger / Documentação da API:** `http://192.168.15.176:8080/docs`
-
-### 📲 Como Instalar e Atualizar Definitivamente no Celular:
-1. Abra o app do **Tailscale** no celular e garanta que ele esteja conectado (sua conta `sandro.dafreitas@gmail.com`).
-2. Abra no Chrome ou Safari:  
-   👉 **`https://ubuntu-server.tail01de12.ts.net`**
-3. Repare no **cadeado verde de segurança (HTTPS válido)**.
-4. Toque no menu do navegador e selecione **"Adicionar à Tela Inicial"** ou **"Instalar Aplicativo"**.
-5. **Pronto!** O app agora possui uma origem HTTPS fixa e segura. Todas as futuras alterações de código serão baixadas pelo Service Worker em segundo plano automaticamente!
 
 ---
 
@@ -71,7 +64,7 @@ O sistema roda containerizado 24/7 no **Notebook Dell (Home Lab)** com persistê
 ### 📊 Mapeamento de Serviços e Portas
 | Serviço | Container | Porta Externa | Porta Interna | Volume Persistente |
 | :--- | :--- | :--- | :--- | :--- |
-| **Frontend PWA** | `obras_frontend` | `3080` | `5173` | Build / App React |
+| **Frontend React** | `obras_frontend` | `3080` | `5173` | Build / App React + React Query |
 | **Backend API** | `obras_backend` | `8080` | `8000` | `/srv/dados/obras/uploads` |
 | **PostgreSQL 16** | `obras_db` | `5435` | `5432` | `/srv/dados/obras/pgdata` |
 
@@ -163,3 +156,7 @@ powershell -ExecutionPolicy Bypass -File "C:\Docker\projects\sistema_de_obras\de
   - **Devoluções Parciais por Item & Crédito em Loja:** `DevolucaoCreditoModal.tsx`, `devolucao_service.py`, entidades `ItemDevolucao`, `CreditoFornecedor` e `CreditoAplicacao`, gerando crédito proporcional dos itens devolvidos (frete mantido no custo realizado) e exclusão de itens `devolvido`/`substituido` da composição e do preço da WBS (`budgetComposition.ts`).
   - **Expansão Inline de Itens das NFs (`NfItensExpandPanel.tsx`):** Abertura dos itens das faturas no Cockpit da Obra (`ExecutiveDashboardScreen.tsx`), Execução Financeira (`ExecutionScreen.tsx`) e Repositório de NFs (`NfRepositoryScreen.tsx`) com fase alocada, status por item e atalho direto *Devolver / Trocar*.
   - **Auditoria & Reconciliação ICENV 2026 (`seed_nfs_nov2026.py`):** `23` NFs reconciliadas (`R$ 39.926,04` brutos, `R$ 956,44` em devoluções, `R$ 38.969,60` líquidos alocados entre `OBRA-01` `R$ 25.540,51` e `OBRA-02` `R$ 13.429,09`).
+* [x] **v4.0 (Refatoração Backend-First, Taxonomia Única de 11 Classes & Relatório Executivo PDF):**
+  - **PostgreSQL como Fonte Única da Verdade:** Remoção do modo offline (`sw.js`, `storageService.ts`, `OfflineQueueModal.tsx`, `initialData.ts`) e adoção de `@tanstack/react-query` + sessão leve em `sessionStorage` (`uiSession.ts`).
+  - **Taxonomia Única (`classe_material`) & Migração `m001`:** 11 classes ordenadas (`ordem 10..110`) com `Esquadrias & Vidraçaria` e `Materiais Diversos`, saneamento único ICENV registrado em `migracao_aplicada`, rateio percentual via `NfAlocacaoFase`, devolução parcial proporcional sobre splits e edição inline de vínculo WBS e classe em itens pendentes e já vinculados.
+  - **Relatório Executivo Unificado (JSON + PDF A4 ReportLab):** Seleção arbitrária de fases do cliente, alternância **Visão Executiva / Visão Analítica Completa** e descarga direta no `ExecutiveDashboardScreen.tsx` via `/api/v2/relatorios/executivo` e `/api/v2/relatorios/executivo/pdf`.

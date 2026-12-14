@@ -1,6 +1,6 @@
 # 🗄️ Modelo de Dados e Arquitetura Relacional — Sistema de Obras
 
-Este documento descreve as entidades, relacionamentos, chaves e tipos de dados do **Sistema de Obras**, preparado tanto para execução offline local (SQLite / IndexedDB) quanto para sincronização em nuvem (PostgreSQL / Supabase).
+Este documento descreve as entidades, relacionamentos, chaves e tipos de dados do **Sistema de Obras** na arquitetura **Backend-First** com **PostgreSQL 16** como fonte única da verdade (estado gerenciado no frontend via `@tanstack/react-query` e sessão de UI em `sessionStorage`).
 
 ---
 
@@ -15,6 +15,9 @@ erDiagram
     USUARIO ||--o{ REGISTRO_AUDITORIA : "audita"
     FORNECEDOR ||--o{ PRECO_CAPTURA : "oferece"
     FORNECEDOR ||--o{ COMPRA : "emite"
+    CLASSE_MATERIAL ||--o{ CATEGORIA : "agrupa"
+    CLASSE_MATERIAL ||--o{ ITEM_PROJETO : "classifica_wbs"
+    CLASSE_MATERIAL ||--o{ ITEM_COMPRA : "classifica_nf"
     CATEGORIA ||--o{ MATERIAL : "classifica"
     MATERIAL ||--o{ PRECO_CAPTURA : "possui_historico"
     MATERIAL ||--o{ ITEM_PROJETO : "e_alocado"
@@ -59,11 +62,30 @@ Representa lojas, home centers, depósitos e prestadores comerciais.
 * `endereco` (TEXT): Endereço físico da filial.
 * `latitude` / `longitude` (DECIMAL(10,8)): Coordenadas GPS para detecção automática de loja no app.
 
-#### Tabela: `categoria`
-Taxonomia multinível configurável (`Classe → Tipo`).
+#### Tabela: `classe_material`
+Catálogo canônico de 11 classes ordenadas (`ordem 10..110`) compartilhado por Taxonomia, Orçamento WBS, Conciliação de NFs e Relatório Executivo PDF.
 * `id` (INTEGER PRIMARY KEY AUTOINCREMENT)
-* `classe` (VARCHAR(80) NOT NULL): Ex: "Bruto", "Revestimento", "Hidráulica", "Elétrica", "Louças/Metais".
-* `tipo` (VARCHAR(100) NOT NULL): Ex: "Porcelanato Retificado", "Argamassa AC-III".
+* `nome` (VARCHAR(80) UNIQUE NOT NULL): Ex: "Caçambas & Serviços Preliminares", "Esquadrias & Vidraçaria", "Materiais Diversos".
+* `slug` (VARCHAR(80) UNIQUE NOT NULL)
+* `ordem` (INTEGER NOT NULL): Ordenação construtiva canônica (10 a 110).
+* `icone` (VARCHAR(40), opcional)
+* `eh_diversos` (BOOLEAN NOT NULL DEFAULT FALSE): Índice único parcial garantindo exatamente 1 classe padrão provisionável (`Materiais Diversos`).
+* `ativo` (BOOLEAN NOT NULL DEFAULT TRUE)
+* `criado_em` (TIMESTAMP)
+
+#### Tabela: `migracao_aplicada`
+Registro idempotente de migrações controladas únicas (ex: `m001_taxonomia_unica_e_saneamento_icenv`).
+* `codigo` (VARCHAR(80) PRIMARY KEY)
+* `aplicado_em` (TIMESTAMP NOT NULL)
+* `detalhes` (JSON, opcional)
+
+#### Tabela: `categoria`
+Taxonomia Nível 2 vinculada à tabela canônica `classe_material`.
+* `id` (INTEGER PRIMARY KEY AUTOINCREMENT)
+* `classe_id` (FK -> classe_material.id ON DELETE RESTRICT, indexado)
+* `classe` (VARCHAR(80) NOT NULL): Nome normalizado da classe pai (compatibilidade).
+* `subgrupo` (VARCHAR(100), opcional): Agrupamento visual opcional dentro da classe (ex: "Esquadrias", "Vidraçaria").
+* `tipo` (VARCHAR(100) NOT NULL): Ex: "Porcelanato Retificado", "Janelas e Venezianas".
 * `unidade_padrao` (VARCHAR(30) NOT NULL): m², un, saco, barra, rolo, m³.
 * `fator_embalagem_padrao` (DECIMAL(10,3) DEFAULT 1.000): Cobertura padrão por unidade comercial.
 
@@ -85,6 +107,9 @@ Histórico de coletas e cotações realizadas em lojas físicas ou virtuais.
 * `fornecedor_id` (FK -> fornecedor.id)
 * `preco_vista` (DECIMAL(12,2) NOT NULL): Preço à vista (Pix, débito ou dinheiro).
 * `preco_prazo` (DECIMAL(12,2)): Preço anunciado a prazo/cartão.
+* `preco_por_embalagem` (DECIMAL(12,2), opcional): Valor fechado por caixa/galão/saco.
+* `cobertura_por_embalagem` (DECIMAL(10,3), opcional): Rendimento por embalagem.
+* `observacoes` (TEXT, opcional): Notas da captura/cotação.
 * `data_captura` (TIMESTAMP NOT NULL): Data e hora da verificação.
 * `usuario_id` (FK -> usuario.id): Responsável pela coleta.
 * `foto_etiqueta_url` (TEXT): Foto original da gôndola para auditoria visual.
@@ -149,6 +174,8 @@ Especificação dos insumos por ambiente e cenário.
 * `ambiente_id` (FK -> ambiente.id)
 * `material_id` (FK -> material.id)
 * `cenario_id` (FK -> cenario.id)
+* `classe_id` (FK -> classe_material.id ON DELETE SET NULL, opcional, indexado)
+* `classe_nome` (VARCHAR(80), opcional)
 * `qtd_necessaria_liquida` (DECIMAL(10,2)): Quantidade exata de projeto.
 * `margem_perda_pct` (DECIMAL(5,2) DEFAULT 10.00): % adicional para corte e quebra.
 * `qtd_calculada_bruta` (DECIMAL(10,2)): Quantidade com margem de perda.
@@ -226,6 +253,8 @@ Relação de itens contidos em cada compra (fechando o Planejado vs Realizado e 
 * `projeto_id` (FK -> projeto.id, opcional): Obra de alocação específica do item quando a NF é compartilhada.
 * `alocacao_id` (FK -> nf_alocacao_fase.id, opcional)
 * `material_id` (FK -> material.id)
+* `classe_id` (FK -> classe_material.id ON DELETE SET NULL, opcional, indexado)
+* `classe_classificacao` (VARCHAR(80), opcional): Classe canônica associada ao item faturado.
 * `descricao_nf` (VARCHAR(255), opcional): Descrição literal impressa no cupom/DANFE.
 * `qtd_comprada` (DECIMAL(10,2) NOT NULL)
 * `preco_unitario_real` (DECIMAL(12,2) NOT NULL)

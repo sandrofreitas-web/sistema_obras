@@ -16,8 +16,9 @@ import {
   ChevronDown,
   ChevronRight,
   Package,
+  Link2,
 } from 'lucide-react';
-import { Projeto, CompraReal } from '../types';
+import { Projeto, CompraReal, ConciliacaoFaseResponse } from '../types';
 import { PaymentConditionControl } from './PaymentConditionControl';
 import { NfItensExpandPanel } from './NfItensExpandPanel';
 import {
@@ -32,12 +33,15 @@ import { apiService } from '../services/apiService';
 interface ExecutionScreenProps {
   project: Projeto | null;
   obras?: Projeto[];
+  conciliacaoData?: ConciliacaoFaseResponse | null;
   onOpenRegisterPurchase: () => void;
   onOpenIngestNF: () => void;
   onProjectUpdated: (project: Projeto) => void;
   onOpenSplitModal?: (compra: CompraReal) => void;
   onOpenDevolucaoModal?: (compra: CompraReal, itemCompraId?: string) => void;
   onChangeItemFase?: (compra: CompraReal, itemCompraId: string, projetoId: string) => Promise<void> | void;
+  onNavigateOrcamento?: () => void;
+  onConciliacaoChanged?: () => void;
 }
 
 // Helpers de formatação no padrão brasileiro (pt-BR)
@@ -60,16 +64,20 @@ const formatNumberBR = (val: number): string => {
 export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
   project,
   obras = [],
+  conciliacaoData = null,
   onOpenRegisterPurchase,
   onOpenIngestNF,
   onProjectUpdated,
   onOpenSplitModal,
   onOpenDevolucaoModal,
   onChangeItemFase,
+  onNavigateOrcamento,
+  onConciliacaoChanged,
 }) => {
   const [expandedCompraIds, setExpandedCompraIds] = useState<Record<string, boolean>>({});
   const toggleExpandCompra = (id: string) =>
     setExpandedCompraIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const conciliacao = conciliacaoData;
 
   if (!project) return null;
 
@@ -91,8 +99,19 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
   const realCostPerM2 = project.areaTotalM2 > 0 ? realTotalSpent / project.areaTotalM2 : 0;
   const plannedCostPerM2 = project.areaTotalM2 > 0 ? totalPlannedWithMargin / project.areaTotalM2 : 0;
 
-  // Category comparison: Planned vs Actual
+  // Category comparison: Planned vs Actual (usa matriz fechada da API quando disponível)
   const categoryComparison = useMemo(() => {
+    if (conciliacao && conciliacao.por_classe && conciliacao.por_classe.length > 0) {
+      return conciliacao.por_classe.map((row) => ({
+        categoria: row.classe,
+        planned: row.planejado,
+        actual: row.realizado,
+        deviance: row.desvio,
+        deviancePercent: row.desvio_pct,
+        isOverBudget: row.realizado > row.planejado && row.planejado > 0,
+      }));
+    }
+
     const map: Record<string, { planned: number; actual: number }> = {};
 
     // Planned by category (somente composição ativa)
@@ -122,7 +141,7 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
         isOverBudget,
       };
     });
-  }, [currentScenario, purchases]);
+  }, [conciliacao, currentScenario, purchases]);
 
   // Group purchases by date / month for disbursement trend
   const sortedPurchases = useMemo(() => {
@@ -269,13 +288,32 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
 
       {/* Tabela Técnica: Comparativo Planejado x Realizado por Categoria */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
-        <div className="px-4 py-2.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between text-xs">
-          <h3 className="font-mono font-bold text-slate-200 uppercase tracking-wider text-[11px]">
-            Comparativo Planejado x Realizado por Grupo
-          </h3>
-          <span className="text-[11px] font-mono text-slate-400">
-            Desvios Analíticos em R$ e %
-          </span>
+        <div className="px-4 py-2.5 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <h3 className="font-mono font-bold text-slate-200 uppercase tracking-wider text-[11px]">
+              Comparativo Planejado x Realizado por Grupo
+            </h3>
+            {conciliacao && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-mono text-sky-300">
+                <Link2 className="w-3 h-3" />
+                {conciliacao.resumo.itens_compra_vinculados}/{conciliacao.resumo.itens_compra_total} itens conciliados ao WBS ({conciliacao.resumo.cobertura_vinculo_valor_pct}%)
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
+            {onNavigateOrcamento && conciliacao && conciliacao.resumo.itens_compra_pendentes_count > 0 && (
+              <button
+                type="button"
+                onClick={onNavigateOrcamento}
+                className="text-[11px] font-mono font-bold text-amber-400 hover:underline"
+              >
+                Conciliar {conciliacao.resumo.itens_compra_pendentes_count} pendente(s) →
+              </button>
+            )}
+            <span className="text-[11px] font-mono text-slate-400">
+              Desvios Analíticos em R$ e %
+            </span>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -540,6 +578,7 @@ export const ExecutionScreen: React.FC<ExecutionScreenProps> = ({
                       colSpan={9}
                       onDevolverItem={onOpenDevolucaoModal}
                       onChangeItemFase={onChangeItemFase}
+                      onConciliacaoChanged={onConciliacaoChanged}
                     />
                   )}
                   </React.Fragment>

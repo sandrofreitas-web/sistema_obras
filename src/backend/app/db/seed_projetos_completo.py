@@ -111,26 +111,30 @@ def seed_projetos_e_dados_completos(db: Session):
     # ---------------------------------------------------------
     # 3. Categorias Essenciais
     # ---------------------------------------------------------
+    from app.services.taxonomia_service import ensure_taxonomia_canonica, resolve_classe
+    ensure_taxonomia_canonica(db)
+
     categorias_necessarias = [
         {"classe": "Revestimento", "tipo": "Piso Porcelanato Retificado", "unidade_padrao": "m²", "fator_embalagem_padrao": 2.43},
         {"classe": "Revestimento", "tipo": "Azulejo / Revestimento de Parede Retificado", "unidade_padrao": "m²", "fator_embalagem_padrao": 1.50},
         {"classe": "Bruto / Estrutura", "tipo": "Argamassa AC-III", "unidade_padrao": "saco", "fator_embalagem_padrao": 20.0},
         {"classe": "Bruto / Estrutura", "tipo": "Impermeabilizante Flexível Polimérico", "unidade_padrao": "cx", "fator_embalagem_padrao": 18.0},
-        {"classe": "Marmoraria", "tipo": "Divisórias em Granito Cinza Corumbá Polido", "unidade_padrao": "lote", "fator_embalagem_padrao": 1.0},
+        {"classe": "Marmoraria & Divisórias", "tipo": "Divisórias em Granito Cinza Corumbá Polido", "unidade_padrao": "lote", "fator_embalagem_padrao": 1.0},
         {"classe": "Louças & Metais", "tipo": "Bacia Sanitária com Caixa Acoplada 3/6L", "unidade_padrao": "conjunto", "fator_embalagem_padrao": 1.0},
         {"classe": "Louças & Metais", "tipo": "Mictório em Louça com Válvula Automática", "unidade_padrao": "un", "fator_embalagem_padrao": 1.0},
         {"classe": "Louças & Metais", "tipo": "Lavatório com Coluna ou Cuba de Embutir", "unidade_padrao": "un", "fator_embalagem_padrao": 1.0},
         {"classe": "Louças & Metais", "tipo": "Torneira de Mesa Antivandalismo / Temporizada", "unidade_padrao": "un", "fator_embalagem_padrao": 1.0},
-        {"classe": "Forro & Gesso", "tipo": "Gesso Acartonado RU (Verde Resistente à Umidade)", "unidade_padrao": "lote", "fator_embalagem_padrao": 1.0},
+        {"classe": "Gesso & Drywall", "tipo": "Gesso Acartonado RU (Verde Resistente à Umidade)", "unidade_padrao": "lote", "fator_embalagem_padrao": 1.0},
         {"classe": "Hidráulica", "tipo": "Tubo Soldável PVC Água Fria 25mm / 32mm", "unidade_padrao": "lote", "fator_embalagem_padrao": 1.0},
         {"classe": "Elétrica", "tipo": "Cabo Flexível 2,5mm² 750V", "unidade_padrao": "lote", "fator_embalagem_padrao": 1.0},
-        {"classe": "Caçambas & Infra", "tipo": "Caçamba Estacionária para Entulho 5 m³", "unidade_padrao": "un", "fator_embalagem_padrao": 1.0},
+        {"classe": "Caçambas & Serviços Preliminares", "tipo": "Caçamba Estacionária para Entulho 5 m³", "unidade_padrao": "un", "fator_embalagem_padrao": 1.0},
         {"classe": "Pintura", "tipo": "Tinta Acrílica Fosca Lavável Premium", "unidade_padrao": "lote", "fator_embalagem_padrao": 1.0},
     ]
     for cat_data in categorias_necessarias:
+        cl_obj = resolve_classe(db, classe_nome=cat_data["classe"], fallback_diversos=True)
         cat_exist = db.query(Categoria).filter_by(classe=cat_data["classe"], tipo=cat_data["tipo"]).first()
         if not cat_exist:
-            db.add(Categoria(**cat_data))
+            db.add(Categoria(classe_id=cl_obj.id if cl_obj else None, **cat_data))
     db.commit()
 
     # ---------------------------------------------------------
@@ -228,23 +232,25 @@ def seed_projetos_e_dados_completos(db: Session):
         db.add(Cenario(id=cen_pastoral_id, projeto_id=pastoral_id, nome="Detalhamento Executivo Oficial (Casa Pastoral)", ativo=True))
     db.commit()
 
-    # Mão de obra Pastoral
-    mo_pastoral = db.query(ServicoMaoObra).filter_by(projeto_id=pastoral_id).first()
+    # Mão de obra Pastoral (conciliada em seed_servicos_icenv)
+    mo_pastoral = db.query(ServicoMaoObra).filter_by(id="mo-pastoral-wagner").first()
     if not mo_pastoral:
         mo_pastoral = ServicoMaoObra(
             id="mo-pastoral-wagner",
+            cliente_id="cli-icenv",
+            projeto_macro_id="macro-icenv-2026",
             projeto_id=pastoral_id,
+            codigo_servico="SRV-01",
+            titulo="Empreitada Geral Civil & MEP — Banheiro Casa Pastoral",
             prestador_nome="Profissional Wagner",
             escopo_etapa="Banheiro Casa Pastoral (demolições, hidráulica, elétrica, contrapiso, impermeabilização, revestimentos e louças)",
             valor_contratado=17000.00,
             valor_pago_acumulado=17000.00,
+            percentual_executado=100,
             status="Concluído",
+            origem_documento="orcamento",
         )
         db.add(mo_pastoral)
-    else:
-        mo_pastoral.valor_contratado = 17000.00
-        mo_pastoral.valor_pago_acumulado = 17000.00
-        mo_pastoral.status = "Concluído"
     db.commit()
 
     # Etapas Pastoral
@@ -552,72 +558,44 @@ def seed_projetos_e_dados_completos(db: Session):
     db.commit()
 
     # Mão de obra Banheiro Feminino (R$ 15.500) + Extras (R$ 3.900) — Wagner
+    # Detalhamento completo, alocações e pagamentos são conciliados em seed_servicos_icenv
     mo_fem = db.query(ServicoMaoObra).filter_by(id="mo-masculino-wagner").first()
     if not mo_fem:
         mo_fem = ServicoMaoObra(
             id="mo-masculino-wagner",
+            cliente_id="cli-icenv",
+            projeto_macro_id="macro-icenv-2026",
             projeto_id=masc_id,
+            codigo_servico="SRV-02",
+            titulo="Empreitada Geral Civil & MEP — Banheiro Feminino (Igreja)",
             prestador_nome="Profissional Wagner",
             escopo_etapa="Banheiro Feminino (demolições, hidráulica/elétrica, contrapiso, impermeabilização, revestimentos e acabamentos)",
             valor_contratado=15500.00,
             valor_pago_acumulado=6000.00,
-            status="Em Andamento",
+            percentual_executado=60,
+            status="Em Execução",
+            origem_documento="orcamento",
         )
         db.add(mo_fem)
-    else:
-        mo_fem.escopo_etapa = "Banheiro Feminino (demolições, hidráulica/elétrica, contrapiso, impermeabilização, revestimentos e acabamentos)"
-        mo_fem.valor_contratado = 15500.00
-        mo_fem.valor_pago_acumulado = 6000.00
-        mo_fem.status = "Em Andamento"
 
     mo_extras = db.query(ServicoMaoObra).filter_by(id="mo-extras-wagner").first()
     if not mo_extras:
         mo_extras = ServicoMaoObra(
             id="mo-extras-wagner",
+            cliente_id="cli-icenv",
+            projeto_macro_id="macro-icenv-2026",
             projeto_id=masc_id,
+            codigo_servico="ADT-01",
+            titulo="Aditivo Extras — Pintura Dormitórios/Laterais, Paredes, Telhas e Rufos",
             prestador_nome="Profissional Wagner",
             escopo_etapa="Extras (Pintura Lateral, retirada das paredes, manutenção dos telhados e rufos)",
             valor_contratado=3900.00,
             valor_pago_acumulado=0.00,
-            status="Em Andamento",
+            percentual_executado=50,
+            status="Em Execução",
+            origem_documento="orcamento",
         )
         db.add(mo_extras)
-    else:
-        mo_extras.escopo_etapa = "Extras (Pintura Lateral, retirada das paredes, manutenção dos telhados e rufos)"
-        mo_extras.valor_contratado = 3900.00
-        mo_extras.valor_pago_acumulado = 0.00
-        mo_extras.status = "Em Andamento"
-    db.flush()
-
-    # Pagamentos datados ao Wagner (23/10, 06/11, 21/11 = R$ 23.000 pagos + 12/12 = R$ 13.400 programado -> Total R$ 36.400)
-    pagamentos_wagner = [
-        ("pag-wagner-20261023", pastoral_id, "mo-pastoral-wagner", date(2026, 10, 23), 8000.00, "Pago", "1ª Parcela Mão de Obra Wagner (Banheiro Casa Pastoral)"),
-        ("pag-wagner-20261106", pastoral_id, "mo-pastoral-wagner", date(2026, 11, 6), 7000.00, "Pago", "2ª Parcela Mão de Obra Wagner (Banheiro Casa Pastoral)"),
-        ("pag-wagner-20261121", masc_id, "mo-masculino-wagner", date(2026, 11, 21), 8000.00, "Pago", "3ª Parcela Wagner (R$ 2.000 saldo Casa Pastoral + R$ 6.000 Banheiro Feminino)"),
-        ("pag-wagner-20261212", masc_id, "mo-masculino-wagner", date(2026, 12, 12), 13400.00, "Programado", "4ª Parcela Final Wagner (R$ 9.500 saldo Banheiro Feminino + R$ 3.900 Extras)"),
-    ]
-    for pid_pag, proj_pag, mo_id, dt_pag, val_pag, st_pag, obs_pag in pagamentos_wagner:
-        p_exist = db.query(PagamentoMaoObra).filter_by(id=pid_pag).first()
-        if not p_exist:
-            db.add(
-                PagamentoMaoObra(
-                    id=pid_pag,
-                    cliente_id="cli-icenv",
-                    projeto_id=proj_pag,
-                    servico_mo_id=mo_id,
-                    prestador_nome="Profissional Wagner",
-                    data_pagamento=dt_pag,
-                    valor_pago=val_pag,
-                    forma_pagamento="Pix",
-                    status=st_pag,
-                    observacoes=obs_pag,
-                )
-            )
-        else:
-            p_exist.data_pagamento = dt_pag
-            p_exist.valor_pago = val_pag
-            p_exist.status = st_pag
-            p_exist.observacoes = obs_pag
     db.commit()
 
     # Etapas Masculino
@@ -632,8 +610,17 @@ def seed_projetos_e_dados_completos(db: Session):
             db.add(EtapaObra(id=eid, projeto_id=pid, nome_etapa=nome, semana_cronograma=sem, data_inicio_prevista=ini, data_fim_prevista=fim, percentual_concluido=perc, status=stat))
     db.commit()
 
-    # Materiais e Itens do Projeto Masculino (WBS com 14 itens)
-    itens_masculino_especificacoes = [
+    # Materiais e Itens do Projeto Masculino (apenas se ainda não migrado para WBS Feminino Opção 2)
+    has_fem_wbs = (
+        db.query(ItemProjeto)
+        .filter(ItemProjeto.cenario_id == cen_masc_id, ItemProjeto.id.like("item-fem-%"))
+        .first()
+        is not None
+    )
+    if has_fem_wbs:
+        itens_masculino_especificacoes = []
+    else:
+        itens_masculino_especificacoes = [
         ("item-masc-1", amb_masc_id, "mat-rev-01", "Piso Porcelanato Esmaltado Retificado 60x60 / 84x84", "Portobello / Eliane", "m²", 10.0, 10.0, 11.0, 1, 68.00, "Revestimento", "Piso Porcelanato Retificado"),
         ("item-masc-2", amb_masc_id, "mat-rev-02", "Azulejo / Revestimento de Parede Cerâmico Retificado White 30x60", "Eliane / Ceusa", "m²", 37.0, 10.0, 40.7, 1, 55.00, "Revestimento", "Azulejo / Revestimento de Parede Retificado"),
         ("item-masc-3", amb_masc_id, "mat-br-05", "Argamassa AC-III Cinza 20kg Quartzolit", "Quartzolit", "saco", 15.0, 0.0, 15.0, 15, 42.00, "Bruto / Estrutura", "Argamassa AC-III"),
@@ -648,7 +635,7 @@ def seed_projetos_e_dados_completos(db: Session):
         ("item-masc-12", amb_masc_id, "mat-br-06", "Impermeabilizante Flexível Polimérico Viaplus 1000/7000 (Caixas 18kg)", "Viapol / Sika", "cx", 3.0, 0.0, 3.0, 3, 180.00, "Bruto / Estrutura", "Impermeabilizante Flexível Polimérico"),
         ("item-masc-13", amb_comum_masc_id, "mat-cac-01", "Caçamba Estacionária para Entulho (5 m³)", "Caçambas União", "un", 2.0, 0.0, 2.0, 2, 475.00, "Caçambas & Infra", "Caçamba Estacionária para Entulho 5 m³"),
         ("item-masc-14", amb_masc_id, "mat-pin-01", "Pintura Acrílica Premium Lavável e Esmalte para Esquadrias/Portas", "Suvinil / Coral", "lote", 1.0, 0.0, 1.0, 1, 580.00, "Pintura", "Tinta Acrílica Fosca Lavável Premium"),
-    ]
+        ]
 
     for it_id, amb_target, mat_id, mat_desc, fab, unid, q_liq, margem, q_bruta, embal, pr_unit, cat_cl, cat_tp in itens_masculino_especificacoes:
         # Garantir material
@@ -742,6 +729,12 @@ def seed_projetos_e_dados_completos(db: Session):
     # ---------------------------------------------------------
     from app.db.seed_nfs_nov2026 import seed_novembro_2026_nfs_e_splits
     seed_novembro_2026_nfs_e_splits(db)
+
+    from app.db.seed_nfs_dez2026 import seed_dezembro_2026_nfs
+    seed_dezembro_2026_nfs(db)
+
+    from app.db.seed_servicos_icenv import seed_servicos_icenv_completo
+    seed_servicos_icenv_completo(db)
 
     logger.info("=== Hidratação e Migração Completa Concluída com Sucesso! ===")
 
